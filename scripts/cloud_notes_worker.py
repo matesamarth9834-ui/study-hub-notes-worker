@@ -141,6 +141,7 @@ _KEY_LABEL_MAP = {}           # {api_key: "Key #1 (AIza...1234)"}
 _COUNCIL_EXHAUSTED = set()    # {(provider, model)} exhausted for today
 _COUNCIL_USAGE = {}           # {"prov/mdl": {"calls": int, "est_tokens": int}}
 _QUALITY_REPORTS = []         # Per-lecture quality scores for GitHub Summary
+_AUTO_REPAIRED_TITLES = []    # Lectures auto-healed by v21.3.3 HTML Auto-Repair
 
 
 def get_session():
@@ -519,7 +520,7 @@ def write_github_key_health_summary(api_keys, done_cnt, fail_cnt, elapsed_min):
     if summary_path:
         try:
             md_lines = [
-                f"## 📊 Study Hub Notes Worker v21.3.2 Report",
+                f"## 📊 Study Hub Notes Worker v21.3.3 Report",
                 f"- **Completed:** `{done_cnt}` | **Failed:** `{fail_cnt}` | **Time:** `{elapsed_min:.1f} min`",
                 "",
                 "### 🔑 Gemini API Keys Health",
@@ -534,6 +535,10 @@ def write_github_key_health_summary(api_keys, done_cnt, fail_cnt, elapsed_min):
                 for qr in _QUALITY_REPORTS:
                     st_d = qr["stats"]
                     md_lines.append(f"| {qr['title'][:42]} | `{qr['subject']}` | **{qr['score']}/100** | `{qr['critic']}` | {st_d['words']}w / {st_d['qs']}Q / {st_d['tricks']}T |")
+            if _AUTO_REPAIRED_TITLES:
+                md_lines += ["", f"### 🔧 Auto-Healed Handwritten HTML (`{len(_AUTO_REPAIRED_TITLES)}` lecture(s), 0 AI calls)"]
+                for rt in _AUTO_REPAIRED_TITLES:
+                    md_lines.append(f"- ✅ `{rt}`")
             if _COUNCIL_USAGE:
                 md_lines += ["", "### 🧠 Free Multi-AI Council Usage (Saved Gemini Quota!)", "| Free Provider / Model | Calls | Est. Tokens |", "| :--- | :---: | :---: |"]
                 for pm, ust in _COUNCIL_USAGE.items():
@@ -2118,14 +2123,24 @@ def call_gemini_direct_video_segment(api_key, models, file_uri, mime, is_yt, sta
 # ============================================================================
 # HTML QUALITY AUDIT & HANDWRITTEN REGISTER WRAPPER
 # ============================================================================
+def _strip_stray_markdown_dividers(html_s):
+    """Removes stray Markdown --- / ___ / *** dividers even when glued to tags or inside <p>/<div>."""
+    s = str(html_s or "")
+    s = re.sub(r"(?m)^\s*(?:---+|___+|\*\*\*+)\s*$", "", s)
+    s = re.sub(r"<(?:p|div)[^>]*>\s*(?:---+|___+|\*\*\*+)\s*</(?:p|div)>", "", s, flags=re.I)
+    s = re.sub(r"(</(?:div|table|p|ul|ol|h[1-6])>|<br\s*/?>)\s*(?:---+|___+|\*\*\*+)\s*(?=<|$)", r"\1\n", s, flags=re.I)
+    s = re.sub(r"(?:^|\n)\s*(?:---+|___+|\*\*\*+)\s*(?=<(?:div|h[1-6]|table|p)\b)", "\n", s, flags=re.I)
+    return s
+
+
 def _repair_unclosed_inline_containers(html_s):
     """
-    Closes unclosed horizontal flex containers like <div class="hw-cmp"> BEFORE a new section/heading/table/qblock
+    Closes unclosed horizontal flex containers like <div class="hw-cmp"> BEFORE a new heading/table/major block
     starts, drops any orphan closing </div> tags (so .hw-register can NEVER close early!), and auto-closes any
     unclosed <div> tags at the end of every window/lecture.
     """
     token_re = re.compile(
-        r'(<div\b[^>]*>|</div\s*>|<h[1-6]\b[^>]*>)',
+        r'(<div\b[^>]*>|</div\s*>|<h[1-6]\b[^>]*>|<table\b[^>]*>)',
         re.I
     )
     major_block_re = re.compile(
@@ -2147,8 +2162,8 @@ def _repair_unclosed_inline_containers(html_s):
                 stack.pop()
                 out.append(tok)
             # else: orphan closing </div> -> drop so outer .hw-register stays open!
-        elif low.startswith("<h"):
-            # Headings NEVER belong inside <div class="hw-cmp"> -> auto-close cmp before heading!
+        elif low.startswith("<h") or low.startswith("<table"):
+            # Headings & tables NEVER belong inside <div class="hw-cmp"> -> auto-close cmp before them!
             while stack and stack[-1] == "cmp":
                 stack.pop()
                 out.append("</div>\n")
@@ -2191,14 +2206,58 @@ def _wrap_bare_tables_safely(html_s):
     return pattern.sub(_repl, s)
 
 
+def _needs_html_repair(full_html):
+    """Fast (<1ms) detector for broken Handwritten HTML (premature .hw-register close, unclosed hw-cmp, stray ---)."""
+    s = str(full_html or "").strip()
+    if not s:
+        return False
+    # 1. Missing outer hw-register wrapper
+    if not re.match(r'^<div[^>]*class="[^"]*\bhw-register\b[^"]*"[^>]*>', s, re.I):
+        return True
+    # 2. Stray markdown --- / ___ / *** horizontal lines
+    if re.search(r'(?m)^\s*(?:---+|___+|\*\*\*+)\s*$', s) or re.search(r'<(?:p|div)[^>]*>\s*(?:---+|___+|\*\*\*+)\s*</(?:p|div)>', s, re.I):
+        return True
+    if re.search(r'(</(?:div|table|p|ul|ol|h[1-6])>|<br\s*/?>)\s*(?:---+|___+|\*\*\*+)\s*(?=<|$)', s, re.I):
+        return True
+    # 3. Double-wrapped hw-tbl-wrap
+    if re.search(r'<div[^>]*class="[^"]*\bhw-tbl-wrap\b[^"]*"[^>]*>\s*<div[^>]*class="[^"]*\bhw-tbl-wrap\b[^"]*"[^>]*>', s, re.I):
+        return True
+    # 4. Div balance, premature .hw-register close, or unclosed .hw-cmp before heading/table/major block
+    token_re = re.compile(r'(<div\b[^>]*>|</div\s*>|<h[1-6]\b[^>]*>|<table\b[^>]*>)', re.I)
+    major_block_re = re.compile(r'class="[^"]*(?:hw-qblock|hw-tbl-wrap|hw-formula|hw-memo|hw-selfchk|hw-trap|hw-trick|hw-hook)[^"]*"', re.I)
+    stack = []
+    tokens = list(token_re.finditer(s))
+    for idx_t, m in enumerate(tokens):
+        tok = m.group(0)
+        low = tok.lower()
+        if low.startswith("</div"):
+            if not stack:
+                return True
+            stack.pop()
+            # If outer .hw-register closed before the end of the document -> BROKEN FONT BUG!
+            if not stack and m.end() < len(s) - 20:
+                return True
+        elif low.startswith("<h") or low.startswith("<table"):
+            if stack and stack[-1] == "cmp":
+                return True
+        else:
+            is_cmp = bool(re.search(r'class="[^"]*\bhw-cmp\b[^"]*"', tok, re.I))
+            is_major = bool(major_block_re.search(tok))
+            if stack and stack[-1] == "cmp" and (is_cmp or is_major):
+                return True
+            stack.append("cmp" if is_cmp else "other")
+    if stack:
+        return True
+    return False
+
+
 def audit_and_clean_notes_html(body_html, dur_sec=0, tag=""):
     s = str(body_html or "").strip()
     s = re.sub(r"^```(?:html)?\s*", "", s, flags=re.I)
     s = re.sub(r"```\s*$", "", s).strip()
 
-    # Remove raw Markdown horizontal rule lines (--- or ***) that AI models sometimes emit between sections
-    s = re.sub(r"(?m)^\s*(?:---+|___+|\*\*\*+)\s*$", "", s)
-    s = re.sub(r"<p>\s*(?:---+|___+|\*\*\*+)\s*</p>", "", s, flags=re.I)
+    # Remove raw Markdown horizontal rule lines (--- / *** / ___) anywhere between blocks
+    s = _strip_stray_markdown_dividers(s)
     # Remove any accidental nested <div class="hw-register"> or <div class="hw-page-head">
     s = re.sub(r'<div[^>]*class="[^"]*\bhw-page-head\b[^"]*"[^>]*>[\s\S]*?</div>\s*</div>', "", s, flags=re.I)
     s = re.sub(r'<div[^>]*class="[^"]*\bhw-register\b[^"]*"[^>]*>', "", s, flags=re.I)
@@ -2294,50 +2353,79 @@ def strip_hw_wrapper(raw_html):
     s = re.sub(r'<div[^>]*class="[^"]*\bhw-page-head\b[^"]*"[^>]*>[\s\S]*?</div>\s*</div>', "", s, flags=re.I)
     if had_outer:
         s = re.sub(r"</div\s*>\s*$", "", s, flags=re.I)
-    s = re.sub(r"(?m)^\s*(?:---+|___+|\*\*\*+)\s*$", "", s)
+    s = _strip_stray_markdown_dividers(s)
     s = _repair_unclosed_inline_containers(s)
     return s.strip()
 
 
-def repair_existing_notes_html_batch(lectures_meta, folders):
+def repair_existing_notes_html_batch(lectures_meta, folders, smart_skip=True):
     """
-    ZERO-AI-COST instant HTML repair mode (`mode=repair_html`):
-    Fixes premature .hw-register closing (font switch), unclosed .hw-cmp vertical columns, and stray `---`
-    on ALL existing lectures in ~15 seconds without using any Gemini/OpenRouter API quota!
+    100% AUTOMATIC ZERO-AI-COST HTML SELF-HEALING ENGINE (v21.3.3):
+    Runs automatically on push AND at the start of every normal Cloud run!
+    Detects & repairs premature .hw-register closing (font switch), unclosed .hw-cmp vertical columns,
+    and stray `---` dividers in parallel (~5-15 seconds total, 0 AI quota used).
     """
-    noted = [l for l in (lectures_meta or []) if l.get("hasNotes")]
-    log(f"🔧 [REPAIR_HTML] Scanning {len(noted)} existing noted lecture(s) (0 AI calls)...")
-    fixed = 0
-    for m in noted:
-        lid = m["id"]
-        title = m.get("title") or lid
+    all_noted = [l for l in (lectures_meta or []) if l.get("hasNotes")]
+    if smart_skip:
+        to_scan = [l for l in all_noted if str(l.get("notesVersion") or "").strip() != "v21.3.3"]
+    else:
+        to_scan = list(all_noted)
+    if not to_scan:
+        log("🔧 [AUTO-REPAIR] All existing notes are already v21.3.3 verified clean (0s)!")
+        return 0
+
+    t0 = time.time()
+    log(f"🔧 [AUTO-REPAIR] Scanning {len(to_scan)} noted lecture(s) in parallel (0 AI calls)...")
+
+    def _fetch_one(m):
         try:
-            r = backend_get({"action": "getLectureById", "lectureId": lid})
-            lec = r.get("lecture") if r.get("ok") else None
-            if not lec or not (lec.get("notesHtml") or "").strip():
-                continue
-            old_html = lec["notesHtml"]
+            r = backend_get({"action": "getLectureById", "lectureId": m["id"]})
+            return m, (r.get("lecture") if r.get("ok") else None)
+        except Exception:
+            return m, None
+
+    fetched = []
+    with ThreadPoolExecutor(max_workers=min(6, max(1, len(to_scan)))) as pool:
+        for m, lec in pool.map(_fetch_one, to_scan):
+            if lec and (lec.get("notesHtml") or "").strip():
+                fetched.append((m, lec))
+
+    fixed = 0
+    already_clean = 0
+    for m, lec in fetched:
+        lid = m["id"]
+        title = lec.get("title") or m.get("title") or lid
+        old_html = lec["notesHtml"]
+        if smart_skip and str(lec.get("notesVersion") or "").strip() == "v21.3.3" and not _needs_html_repair(old_html):
+            already_clean += 1
+            continue
+        if not _needs_html_repair(old_html):
+            already_clean += 1
+            continue
+        try:
             meta_m = re.search(r'<div[^>]*class="hw-page-meta"[^>]*>([\s\S]*?)</div>', old_html, re.I)
             meta_lbl = html_mod.unescape(re.sub(r"<[^>]+>", "", meta_m.group(1)).strip()) if meta_m else f"Handwritten Notes · {time.strftime('%d %b %Y')}"
             subj_m = re.search(r'data-subject="([^"]+)"', old_html, re.I)
             subj = subj_m.group(1) if subj_m else detect_ssc_subject(title, detect_category(m), folders or [])
 
-            cleaned_body = audit_and_clean_notes_html(strip_hw_wrapper(old_html), tag=f"[REPAIR:{title[:22]}] ")
+            cleaned_body = audit_and_clean_notes_html(strip_hw_wrapper(old_html), tag=f"[AUTO-REPAIR:{title[:20]}] ")
             new_html = wrap_hw_register(title, cleaned_body, meta_lbl, subject=subj)
             if new_html != old_html:
                 lec["notesHtml"] = new_html
                 lec["notesUpdatedAt"] = int(time.time() * 1000)
+                lec["notesVersion"] = "v21.3.3"
                 save_r = backend_post({"action": "saveLecture", "lecture": lec, "published": lec.get("published", True), "replaceOldNotes": True})
                 if save_r.get("ok"):
                     fixed += 1
-                    log(f"   ✅ Repaired & saved '{title}' ({len(old_html)} -> {len(new_html)} chars)")
+                    with _QUOTA_LOCK:
+                        _AUTO_REPAIRED_TITLES.append(title)
+                    log(f"   ✅ Auto-Repaired & saved '{title}' ({len(old_html)} -> {len(new_html)} chars)")
                 else:
                     log(f"   ⚠️ Save failed for '{title}': {save_r.get('error')}")
-            else:
-                log(f"   🟢 Already clean: '{title}'")
         except Exception as e:
-            log(f"   ⚠️ Repair skipped on '{title}': {e}")
-    log(f"🔧 [REPAIR_HTML] Done! Repaired {fixed}/{len(noted)} lecture(s).")
+            log(f"   ⚠️ Auto-Repair skipped on '{title}': {e}")
+
+    log(f"🔧 [AUTO-REPAIR] Completed in {time.time()-t0:.1f}s! Repaired={fixed}, AlreadyClean={already_clean}/{len(fetched)}.")
     return fixed
 
 
@@ -2654,7 +2742,7 @@ def process_single_lecture(lec_meta, api_keys, drive_api_key, key_idx, lang_inst
         final_html = wrap_hw_register(title, body_html, meta_lbl, subject=subject)
         full_lec["notesHtml"] = final_html
         full_lec["notesUpdatedAt"] = int(time.time() * 1000)
-        full_lec["notesVersion"] = "v21.3"
+        full_lec["notesVersion"] = "v21.3.3"
         save_res = backend_post({"action": "saveLecture", "lecture": full_lec, "published": full_lec.get("published", True), "replaceOldNotes": True})
         if not save_res.get("ok"):
             raise RuntimeError(save_res.get("error") or "saveLecture failed")
@@ -2682,7 +2770,7 @@ def run_lecture_batch_parallel(lectures, api_keys, drive_api_key, lang_inst, fol
     t_ref = t_boot or time.time()
     workers = min(len(api_keys), len(lectures), MAX_PARALLEL_LECTURES)
     log(
-        f"TURBO AUDIO-FIRST ENGINE v21.3.2: {len(lectures)} lecture(s) | {workers} parallel worker(s) | "
+        f"TURBO AUDIO-FIRST ENGINE v21.3.3: {len(lectures)} lecture(s) | {workers} parallel worker(s) | "
         f"{len(api_keys)} Account Key(s) | Safe Auto-Relay limit={MAX_RUN_MINUTES} min"
     )
 
@@ -2807,7 +2895,7 @@ TASK ON "{ltitle}":
                     if len(sp_out) >= len(body) * 0.50:
                         lec["notesHtml"] = wrap_hw_register(ltitle, sp_out, f"🔗 Synced · {subject.upper()} · {time.strftime('%d %b %Y')}", subject=subject)
                         lec["notesUpdatedAt"] = int(time.time() * 1000)
-                        lec["notesVersion"] = "v21.3"
+                        lec["notesVersion"] = "v21.3.3"
                         backend_post({"action": "saveLecture", "lecture": lec, "published": lec.get("published", True), "replaceOldNotes": True})
                         body = sp_out
             except Exception as se:
@@ -2935,7 +3023,7 @@ def compile_topic_folder(folder_id, folders, lectures_meta, api_keys, drive_api_
         "youtubeId": "", "videoUrl": "", "videoType": "",
         "notesHtml": compiled_html,
         "notesUpdatedAt": int(time.time() * 1000),
-        "notesVersion": "v21.3",
+        "notesVersion": "v21.3.3",
         "pdfs": [], "pdfUrl": "", "pdfDownloadUrl": "",
         "linkedExamIds": [], "linkedExamId": "", "published": True,
     }
@@ -2970,7 +3058,7 @@ def compile_topic_folder(folder_id, folders, lectures_meta, api_keys, drive_api_
                 "youtubeId": "", "videoUrl": "", "videoType": "",
                 "notesHtml": pocket_html,
                 "notesUpdatedAt": int(time.time() * 1000),
-                "notesVersion": "v21.3",
+                "notesVersion": "v21.3.3",
                 "pdfs": [], "pdfUrl": "", "pdfDownloadUrl": "",
                 "linkedExamIds": [], "linkedExamId": "", "published": True,
             }
@@ -2991,7 +3079,7 @@ def main():
         raise RuntimeError("Missing BACKEND_URL or ADMIN_PIN in GitHub Repository Secrets!")
 
     log(
-        f"Booting AUDIO-FIRST + EVERY-UNIQUE-FRAME HD + MULTI-ACCOUNT WORKER v21.3 "
+        f"Booting AUDIO-FIRST + EVERY-UNIQUE-FRAME HD + MULTI-ACCOUNT WORKER v21.3.3 "
         f"(Mode={TASK_MODE}, Chain={CHAIN_DEPTH}/{MAX_CHAIN_DEPTH}, AudioFrame={'ON' if (AUDIO_FRAME_ENGINE and HAS_VISION_TOOLS) else 'OFF'}, "
         f"Lang={NOTES_LANG}, Seg={SEG_MINS}m, SegConc={SEG_CONCURRENCY})"
     )
@@ -3004,9 +3092,32 @@ def main():
     lectures_meta = state.get("lecturesMeta") or []
 
     if TASK_MODE == "repair_html":
-        fixed_cnt = repair_existing_notes_html_batch(lectures_meta, folders)
-        log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v21.3.2 finished HTML repair in {(time.time() - t_boot):.1f}s! Repaired={fixed_cnt}")
+        fixed_cnt = repair_existing_notes_html_batch(lectures_meta, folders, smart_skip=False)
+        elapsed_s = time.time() - t_boot
+        summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+        if summary_path:
+            try:
+                lines_md = [
+                    "## 🔧 Study Hub Automatic HTML Self-Healing Report (v21.3.3)",
+                    f"- **Auto-Repaired Lectures:** `{fixed_cnt}` | **AI Quota Used:** `0 calls` | **Time:** `{elapsed_s:.1f}s`",
+                    "",
+                ]
+                for rt in _AUTO_REPAIRED_TITLES:
+                    lines_md.append(f"- ✅ `{rt}`")
+                with open(summary_path, "a", encoding="utf-8") as sf:
+                    sf.write("\n".join(lines_md) + "\n\n")
+            except Exception:
+                pass
+        log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v21.3.3 finished Auto-HTML Repair in {elapsed_s:.1f}s! Repaired={fixed_cnt}")
         return
+
+    # AUTOMATIC SELF-HEALING PASS ON EVERY NORMAL RUN (0 AI calls, ~5s!):
+    # Even if you just tap 'Cloud: Missing Notes' with 0 new videos, any broken HTML notes heal automatically!
+    if CHAIN_DEPTH == 0 and TASK_MODE in ("missing", "lectures", "rewrite_all"):
+        try:
+            repair_existing_notes_html_batch(lectures_meta, folders, smart_skip=True)
+        except Exception as _ar_err:
+            log(f"🔧 [AUTO-REPAIR] Non-fatal warning: {_ar_err}")
 
     # Merge keys from BOTH Admin Panel Settings AND GitHub Repository Secret `GEMINI_API_KEYS`!
     api_keys = parse_api_keys(settings.get("geminiApiKey", ""), os.environ.get("GEMINI_API_KEYS", ""))
@@ -3059,7 +3170,7 @@ def main():
         else:
             targets = [l for l in lectures_meta if not is_master_lecture(l) and (l.get("hasVideo") or l.get("videoUrl") or l.get("youtubeId")) and not l.get("hasNotes")]
         targets.sort(key=lambda x: (detect_category(x), int(x.get("order") or 9999)))
-        log(f"Queued {len(targets)} lecture(s) for v21.3.2 (RAM-Safe + Pure Handwritten HTML) Audio-First + Every-Unique-Frame Notes.")
+        log(f"Queued {len(targets)} lecture(s) for v21.3.3 (Auto-Healing Handwritten HTML + RAM-Safe) Audio-First + Every-Unique-Frame Notes.")
 
         res = run_lecture_batch_parallel(targets, api_keys, drive_api_key, lang_inst, folders=folders, all_lectures_meta=lectures_meta, t_boot=t_boot)
         done_lecs, failed_lecs, rem_lecs = res["done"], res["failed"], res["remaining"]
@@ -3088,7 +3199,7 @@ def main():
         log("=== FREE MULTI-AI COUNCIL USAGE ===")
         for pm, ust in _COUNCIL_USAGE.items():
             log(f"   • {pm:<45} | {ust['calls']:3d} calls | ~{ust['est_tokens']:,} tokens")
-    log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v21.3.2 (RAM-Safe + Pure Handwritten HTML) finished in {elapsed_min:.1f} min! Completed={done_cnt}, Failed={fail_cnt}{relay_txt}")
+    log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v21.3.3 (Auto-Healing Handwritten HTML + RAM-Safe) finished in {elapsed_min:.1f} min! Completed={done_cnt}, Failed={fail_cnt}{relay_txt}")
 
 
 if __name__ == "__main__":
