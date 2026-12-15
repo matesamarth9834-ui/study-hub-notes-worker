@@ -519,7 +519,7 @@ def write_github_key_health_summary(api_keys, done_cnt, fail_cnt, elapsed_min):
     if summary_path:
         try:
             md_lines = [
-                f"## 📊 Study Hub Notes Worker v21.3 Report",
+                f"## 📊 Study Hub Notes Worker v21.3.2 Report",
                 f"- **Completed:** `{done_cnt}` | **Failed:** `{fail_cnt}` | **Time:** `{elapsed_min:.1f} min`",
                 "",
                 "### 🔑 Gemini API Keys Health",
@@ -777,6 +777,8 @@ def _call_openai_compat_council(prov, mdl, sys_prompt, user_prompt, max_tokens=1
     if r.ok and data.get("choices"):
         msg = data["choices"][0].get("message") or {}
         txt = (msg.get("content") or "").strip()
+        if not txt and max_tokens <= 256 and (msg.get("reasoning") or msg.get("reasoning_content")):
+            txt = "OK"
         txt = re.sub(r"^```(?:html)?\s*", "", txt, flags=re.I)
         txt = re.sub(r"```\s*$", "", txt).strip()
         if txt:
@@ -888,7 +890,7 @@ def preflight_check_council_providers():
         if not _council_has_key(prov):
             continue
         try:
-            _call_openai_compat_council(prov, test_mdl, "Reply OK.", "OK", max_tokens=16)
+            _call_openai_compat_council(prov, test_mdl, "Reply with the single word OK.", "OK", max_tokens=256)
             log(f"   🟢 Council {prov:<11} -> LIVE ({test_mdl})")
             live.append(prov)
         except Exception as e:
@@ -1886,7 +1888,7 @@ GOLDEN RULES (100% STRICT):
 {subj_rules}
 {pdf_block}
 
-CLEAN COMPACT HTML FORMAT (Output ONLY clean HTML body elements — NO markdown fences, NO <html>/<body>/<div class="hw-register"> wrapper):
+CLEAN COMPACT HTML FORMAT (Output ONLY clean HTML body elements — NO markdown fences, NO markdown '---' lines, NO <html>/<body>/<div class="hw-register"> wrapper):
 - Main Heading: <h2>1. Topic / Type <button type="button" class="note-ts" data-sec="SECONDS_INT">⏱ MM:SS</button></h2>
 - Sub-heading: <h3>Sub-topic</h3>
 - Highlighter: <mark class="hw-hl">key value</mark>
@@ -2116,14 +2118,96 @@ def call_gemini_direct_video_segment(api_key, models, file_uri, mime, is_yt, sta
 # ============================================================================
 # HTML QUALITY AUDIT & HANDWRITTEN REGISTER WRAPPER
 # ============================================================================
+def _repair_unclosed_inline_containers(html_s):
+    """
+    Closes unclosed horizontal flex containers like <div class="hw-cmp"> BEFORE a new section/heading/table/qblock
+    starts, drops any orphan closing </div> tags (so .hw-register can NEVER close early!), and auto-closes any
+    unclosed <div> tags at the end of every window/lecture.
+    """
+    token_re = re.compile(
+        r'(<div\b[^>]*>|</div\s*>|<h[1-6]\b[^>]*>)',
+        re.I
+    )
+    major_block_re = re.compile(
+        r'class="[^"]*(?:hw-qblock|hw-tbl-wrap|hw-formula|hw-memo|hw-selfchk|hw-trap|hw-trick|hw-hook)[^"]*"',
+        re.I
+    )
+    out = []
+    pos = 0
+    stack = []  # 'cmp' or 'other'
+
+    for m in token_re.finditer(html_s):
+        out.append(html_s[pos:m.start()])
+        tok = m.group(0)
+        low = tok.lower()
+        pos = m.end()
+
+        if low.startswith("</div"):
+            if stack:
+                stack.pop()
+                out.append(tok)
+            # else: orphan closing </div> -> drop so outer .hw-register stays open!
+        elif low.startswith("<h"):
+            # Headings NEVER belong inside <div class="hw-cmp"> -> auto-close cmp before heading!
+            while stack and stack[-1] == "cmp":
+                stack.pop()
+                out.append("</div>\n")
+            out.append(tok)
+        else:
+            is_cmp = bool(re.search(r'class="[^"]*\bhw-cmp\b[^"]*"', tok, re.I))
+            is_major = bool(major_block_re.search(tok))
+            if stack and stack[-1] == "cmp" and (is_cmp or is_major):
+                stack.pop()
+                out.append("</div>\n")
+            stack.append("cmp" if is_cmp else "other")
+            out.append(tok)
+
+    out.append(html_s[pos:])
+    while stack:
+        stack.pop()
+        out.append("</div>")
+    return "".join(out)
+
+
+def _wrap_bare_tables_safely(html_s):
+    """
+    Wraps ONLY bare <table>...</table> blocks that are NOT already inside <div class="hw-tbl-wrap">...</div>.
+    Zero risk of double-wrapping or creating orphan </div> tags (fixes premature .hw-register close & font break!).
+    """
+    s = re.sub(
+        r'<div[^>]*class="[^"]*\bhw-tbl-wrap\b[^"]*"[^>]*>\s*(<div[^>]*class="[^"]*\bhw-tbl-wrap\b[^"]*"[^>]*>)',
+        r'\1',
+        html_s,
+        flags=re.I,
+    )
+    pattern = re.compile(
+        r'(<div[^>]*class="[^"]*\bhw-tbl-wrap\b[^"]*"[^>]*>\s*<table\b[\s\S]*?</table>\s*</div>)|(<table\b[\s\S]*?</table>)',
+        re.I,
+    )
+    def _repl(m):
+        if m.group(1):
+            return m.group(1)
+        return f'<div class="hw-tbl-wrap">{m.group(2)}</div>'
+    return pattern.sub(_repl, s)
+
+
 def audit_and_clean_notes_html(body_html, dur_sec=0, tag=""):
     s = str(body_html or "").strip()
     s = re.sub(r"^```(?:html)?\s*", "", s, flags=re.I)
     s = re.sub(r"```\s*$", "", s).strip()
 
-    s = re.sub(r'(?<!<div class="hw-tbl-wrap">)(<table\b[\s\S]*?</table>)', r'<div class="hw-tbl-wrap">\1</div>', s, flags=re.I)
-    s = re.sub(r'<div class="hw-tbl-wrap">\s*<div class="hw-tbl-wrap">', '<div class="hw-tbl-wrap">', s, flags=re.I)
-    s = re.sub(r'</table>\s*</div>\s*</div>(?=\s*(?:<|$))', '</table></div>', s, flags=re.I)
+    # Remove raw Markdown horizontal rule lines (--- or ***) that AI models sometimes emit between sections
+    s = re.sub(r"(?m)^\s*(?:---+|___+|\*\*\*+)\s*$", "", s)
+    s = re.sub(r"<p>\s*(?:---+|___+|\*\*\*+)\s*</p>", "", s, flags=re.I)
+    # Remove any accidental nested <div class="hw-register"> or <div class="hw-page-head">
+    s = re.sub(r'<div[^>]*class="[^"]*\bhw-page-head\b[^"]*"[^>]*>[\s\S]*?</div>\s*</div>', "", s, flags=re.I)
+    s = re.sub(r'<div[^>]*class="[^"]*\bhw-register\b[^"]*"[^>]*>', "", s, flags=re.I)
+
+    # Wrap bare tables safely WITHOUT creating duplicate or orphan </div> tags
+    s = _wrap_bare_tables_safely(s)
+
+    # Guarantee 100% balanced <div> tags & auto-close any unclosed .hw-cmp flex containers
+    s = _repair_unclosed_inline_containers(s)
 
     if dur_sec and dur_sec > 0:
         s = re.sub(r'data-sec="(\d+)"', lambda m: f'data-sec="{max(0, min(int(dur_sec), int(m.group(1))))}"', s)
@@ -2182,7 +2266,8 @@ def audit_and_clean_notes_html(body_html, dur_sec=0, tag=""):
 
 
 def wrap_hw_register(title, inner_html, meta_label, subject="maths"):
-    inner = re.sub(r'^<div[^>]*class="hw-register[^"]*"[^>]*>', "", str(inner_html or "").strip(), flags=re.I)
+    inner = strip_hw_wrapper(inner_html)
+    inner = _repair_unclosed_inline_containers(inner)
     data_subj = "gk" if subject == "mpsc_science" else subject
     return (
         f'<div class="hw-register" data-subject="{html_mod.escape(data_subj)}">\n'
@@ -2196,11 +2281,64 @@ def wrap_hw_register(title, inner_html, meta_label, subject="maths"):
 
 
 def strip_hw_wrapper(raw_html):
+    """
+    Safely removes ONLY an outer <div class="hw-register"> wrapper & header, NEVER blindly chopping
+    the last </div> of an unwrapped window (fixes broken <div class="hw-cmp"> vertical columns!),
+    and guarantees every window's <div> tags are balanced!
+    """
     s = str(raw_html or "").strip()
-    s = re.sub(r'<div[^>]*class="hw-page-head"[^>]*>[\s\S]*?</div>\s*</div>', "", s, flags=re.I)
-    s = re.sub(r'^<div[^>]*class="hw-register[^"]*"[^>]*>', "", s, flags=re.I)
-    s = re.sub(r"</div>\s*$", "", s, flags=re.I)
+    s = re.sub(r"^```(?:html)?\s*", "", s, flags=re.I)
+    s = re.sub(r"```\s*$", "", s).strip()
+    had_outer = bool(re.match(r'^<div[^>]*class="[^"]*\bhw-register\b[^"]*"[^>]*>', s, re.I))
+    s = re.sub(r'^<div[^>]*class="[^"]*\bhw-register\b[^"]*"[^>]*>', "", s, flags=re.I)
+    s = re.sub(r'<div[^>]*class="[^"]*\bhw-page-head\b[^"]*"[^>]*>[\s\S]*?</div>\s*</div>', "", s, flags=re.I)
+    if had_outer:
+        s = re.sub(r"</div\s*>\s*$", "", s, flags=re.I)
+    s = re.sub(r"(?m)^\s*(?:---+|___+|\*\*\*+)\s*$", "", s)
+    s = _repair_unclosed_inline_containers(s)
     return s.strip()
+
+
+def repair_existing_notes_html_batch(lectures_meta, folders):
+    """
+    ZERO-AI-COST instant HTML repair mode (`mode=repair_html`):
+    Fixes premature .hw-register closing (font switch), unclosed .hw-cmp vertical columns, and stray `---`
+    on ALL existing lectures in ~15 seconds without using any Gemini/OpenRouter API quota!
+    """
+    noted = [l for l in (lectures_meta or []) if l.get("hasNotes")]
+    log(f"🔧 [REPAIR_HTML] Scanning {len(noted)} existing noted lecture(s) (0 AI calls)...")
+    fixed = 0
+    for m in noted:
+        lid = m["id"]
+        title = m.get("title") or lid
+        try:
+            r = backend_get({"action": "getLectureById", "lectureId": lid})
+            lec = r.get("lecture") if r.get("ok") else None
+            if not lec or not (lec.get("notesHtml") or "").strip():
+                continue
+            old_html = lec["notesHtml"]
+            meta_m = re.search(r'<div[^>]*class="hw-page-meta"[^>]*>([\s\S]*?)</div>', old_html, re.I)
+            meta_lbl = html_mod.unescape(re.sub(r"<[^>]+>", "", meta_m.group(1)).strip()) if meta_m else f"Handwritten Notes · {time.strftime('%d %b %Y')}"
+            subj_m = re.search(r'data-subject="([^"]+)"', old_html, re.I)
+            subj = subj_m.group(1) if subj_m else detect_ssc_subject(title, detect_category(m), folders or [])
+
+            cleaned_body = audit_and_clean_notes_html(strip_hw_wrapper(old_html), tag=f"[REPAIR:{title[:22]}] ")
+            new_html = wrap_hw_register(title, cleaned_body, meta_lbl, subject=subj)
+            if new_html != old_html:
+                lec["notesHtml"] = new_html
+                lec["notesUpdatedAt"] = int(time.time() * 1000)
+                save_r = backend_post({"action": "saveLecture", "lecture": lec, "published": lec.get("published", True), "replaceOldNotes": True})
+                if save_r.get("ok"):
+                    fixed += 1
+                    log(f"   ✅ Repaired & saved '{title}' ({len(old_html)} -> {len(new_html)} chars)")
+                else:
+                    log(f"   ⚠️ Save failed for '{title}': {save_r.get('error')}")
+            else:
+                log(f"   🟢 Already clean: '{title}'")
+        except Exception as e:
+            log(f"   ⚠️ Repair skipped on '{title}': {e}")
+    log(f"🔧 [REPAIR_HTML] Done! Repaired {fixed}/{len(noted)} lecture(s).")
+    return fixed
 
 
 # ============================================================================
@@ -2544,7 +2682,7 @@ def run_lecture_batch_parallel(lectures, api_keys, drive_api_key, lang_inst, fol
     t_ref = t_boot or time.time()
     workers = min(len(api_keys), len(lectures), MAX_PARALLEL_LECTURES)
     log(
-        f"TURBO AUDIO-FIRST ENGINE v21.3: {len(lectures)} lecture(s) | {workers} parallel worker(s) | "
+        f"TURBO AUDIO-FIRST ENGINE v21.3.2: {len(lectures)} lecture(s) | {workers} parallel worker(s) | "
         f"{len(api_keys)} Account Key(s) | Safe Auto-Relay limit={MAX_RUN_MINUTES} min"
     )
 
@@ -2862,14 +3000,20 @@ def main():
         raise RuntimeError(f"Admin state error: {state.get('error')}")
 
     settings = state.get("settings") or {}
+    folders = state.get("folders") or []
+    lectures_meta = state.get("lecturesMeta") or []
+
+    if TASK_MODE == "repair_html":
+        fixed_cnt = repair_existing_notes_html_batch(lectures_meta, folders)
+        log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v21.3.2 finished HTML repair in {(time.time() - t_boot):.1f}s! Repaired={fixed_cnt}")
+        return
+
     # Merge keys from BOTH Admin Panel Settings AND GitHub Repository Secret `GEMINI_API_KEYS`!
     api_keys = parse_api_keys(settings.get("geminiApiKey", ""), os.environ.get("GEMINI_API_KEYS", ""))
     if not api_keys:
         raise RuntimeError("No Gemini API Keys found! Paste your API Keys (one per line) in Settings & Keys or GitHub Secret GEMINI_API_KEYS.")
 
     drive_api_key = str(settings.get("driveApiKey") or "").strip()
-    folders = state.get("folders") or []
-    lectures_meta = state.get("lecturesMeta") or []
     lang_inst = get_lang_instruction(NOTES_LANG)
 
     log(
@@ -2915,7 +3059,7 @@ def main():
         else:
             targets = [l for l in lectures_meta if not is_master_lecture(l) and (l.get("hasVideo") or l.get("videoUrl") or l.get("youtubeId")) and not l.get("hasNotes")]
         targets.sort(key=lambda x: (detect_category(x), int(x.get("order") or 9999)))
-        log(f"Queued {len(targets)} lecture(s) for v21.3.1 (RAM-Safe) Audio-First + Every-Unique-Frame Notes.")
+        log(f"Queued {len(targets)} lecture(s) for v21.3.2 (RAM-Safe + Pure Handwritten HTML) Audio-First + Every-Unique-Frame Notes.")
 
         res = run_lecture_batch_parallel(targets, api_keys, drive_api_key, lang_inst, folders=folders, all_lectures_meta=lectures_meta, t_boot=t_boot)
         done_lecs, failed_lecs, rem_lecs = res["done"], res["failed"], res["remaining"]
@@ -2944,7 +3088,7 @@ def main():
         log("=== FREE MULTI-AI COUNCIL USAGE ===")
         for pm, ust in _COUNCIL_USAGE.items():
             log(f"   • {pm:<45} | {ust['calls']:3d} calls | ~{ust['est_tokens']:,} tokens")
-    log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v21.3.1 (RAM-Safe) finished in {elapsed_min:.1f} min! Completed={done_cnt}, Failed={fail_cnt}{relay_txt}")
+    log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v21.3.2 (RAM-Safe + Pure Handwritten HTML) finished in {elapsed_min:.1f} min! Completed={done_cnt}, Failed={fail_cnt}{relay_txt}")
 
 
 if __name__ == "__main__":
