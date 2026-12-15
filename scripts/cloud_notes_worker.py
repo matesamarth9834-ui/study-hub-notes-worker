@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-SSC & MPSC Study Hub v21.5 FINAL MASTER — AUDIO-FIRST + EVERY-UNIQUE-FRAME 2x2 HD GRID + MULTI-ACCOUNT KEY ROTATION ENGINE
+SSC & MPSC Study Hub v21.6 FINAL MASTER — AUDIO-FIRST + EVERY-UNIQUE-FRAME 2x2 HD GRID + MULTI-ACCOUNT KEY ROTATION ENGINE
 Runs 100% FREE on GitHub Actions (up to 6 hours/run + Auto-Relay chaining).
 
-KEY UPGRADES IN v21.5 FINAL MASTER (Zero Quality Downgrade — Stronger Than Raw Video!):
+KEY UPGRADES IN v21.6 FINAL MASTER (Zero Quality Downgrade — Stronger Than Raw Video!):
 1. MULTI-ACCOUNT API KEY POOL & SMART FAILOVER:
    - Merges ALL Gemini API Keys from Admin Panel Settings + GitHub Secret `GEMINI_API_KEYS`.
    - Round-robin distributes every audio transcription & notes synthesis call across ALL keys.
@@ -35,6 +35,7 @@ import json
 import time
 import base64
 import shutil
+import gzip
 import hashlib
 import html as html_mod
 import subprocess
@@ -89,8 +90,10 @@ FOLDER_ID = os.environ.get("FOLDER_ID", "").strip()
 NOTES_LANG = os.environ.get("NOTES_LANG", "english").strip()
 ADD_EXTRA = os.environ.get("ADD_EXTRA", "true").strip().lower() != "false"
 SEG_MINS = max(10, min(35, int(os.environ.get("SEG_MINS", "20") or "20")))
-MAX_PARALLEL_LECTURES = max(1, min(6, int(os.environ.get("MAX_PARALLEL_LECTURES", "2") or "2")))
-SEG_CONCURRENCY = max(1, min(4, int(os.environ.get("SEG_CONCURRENCY", "2") or "2")))
+MAX_PARALLEL_LECTURES = max(1, min(8, int(os.environ.get("MAX_PARALLEL_LECTURES", "4") or "4")))
+SEG_CONCURRENCY = max(1, min(4, int(os.environ.get("SEG_CONCURRENCY", "3") or "3")))
+KAGGLE_PACK_TAG = os.environ.get("KAGGLE_PACK_TAG", "kaggle-packs-cache").strip() or "kaggle-packs-cache"
+AUTO_DELETE_KAGGLE_PACK = os.environ.get("AUTO_DELETE_KAGGLE_PACK", "true").strip().lower() != "false"
 AUTO_SYNC_DEFAULT = os.environ.get("AUTO_SYNC_DEFAULT", "false").strip().lower() == "true"
 SYNC_FOLDERS_IN = [x.strip() for x in os.environ.get("SYNC_FOLDERS", "").split(",") if x.strip()]
 CHAIN_DEPTH = max(0, int(os.environ.get("CHAIN_DEPTH", "0") or "0"))
@@ -142,17 +145,20 @@ _KEY_LABEL_MAP = {}           # {api_key: "Key #1 (AIza...1234)"}
 _COUNCIL_EXHAUSTED = set()    # {(provider, model)} exhausted for today
 _COUNCIL_USAGE = {}           # {"prov/mdl": {"calls": int, "est_tokens": int}}
 _QUALITY_REPORTS = []         # Per-lecture quality scores for GitHub Summary
-_AUTO_REPAIRED_TITLES = []    # Lectures auto-healed by v21.5 HTML Auto-Repair
+_AUTO_REPAIRED_TITLES = []    # Lectures auto-healed by v21.6 HTML Auto-Repair
+_KAGGLE_PACKS_USED = []       # Lectures accelerated by Kaggle Dual-T4 GPU Smart Split
+_KAGGLE_ASSETS_LOCK = threading.Lock()
+_KAGGLE_ASSETS_CACHE = None   # {asset_name: asset_dict}
 
 
 def get_session():
     sess = getattr(_THREAD_LOCAL, "session", None)
     if sess is None:
         sess = requests.Session()
-        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+        adapter = HTTPAdapter(pool_connections=32, pool_maxsize=32)
         sess.mount("https://", adapter)
         sess.mount("http://", adapter)
-        sess.headers.update({"User-Agent": "SSC-Study-Hub-Cloud-Worker/21.5-FinalMaster"})
+        sess.headers.update({"User-Agent": "SSC-Study-Hub-Cloud-Worker/21.6-TurboSmartSplit"})
         _THREAD_LOCAL.session = sess
     return sess
 
@@ -417,7 +423,7 @@ def send_admin_alert(title, message_text):
                     "action": "sendFeedback",
                     "studentName": title,
                     "roll": "SYSTEM-ALERT",
-                    "lectureTitle": "Cloud Notes Worker v21.5",
+                    "lectureTitle": "Cloud Notes Worker v21.6",
                     "rating": 1,
                     "message": message_text,
                 }).encode("utf-8"),
@@ -521,7 +527,7 @@ def write_github_key_health_summary(api_keys, done_cnt, fail_cnt, elapsed_min):
     if summary_path:
         try:
             md_lines = [
-                f"## 📊 Study Hub Notes Worker v21.5 Report",
+                f"## 📊 Study Hub Notes Worker v21.6 Report",
                 f"- **Completed:** `{done_cnt}` | **Failed:** `{fail_cnt}` | **Time:** `{elapsed_min:.1f} min`",
                 "",
                 "### 🔑 Gemini API Keys Health",
@@ -536,6 +542,10 @@ def write_github_key_health_summary(api_keys, done_cnt, fail_cnt, elapsed_min):
                 for qr in _QUALITY_REPORTS:
                     st_d = qr["stats"]
                     md_lines.append(f"| {qr['title'][:42]} | `{qr['subject']}` | **{qr['score']}/100** | `{qr['critic']}` | {st_d['words']}w / {st_d['qs']}Q / {st_d['tricks']}T / {st_d.get('svgs', 0)}🎨 |")
+            if _KAGGLE_PACKS_USED:
+                md_lines += ["", f"### ⚡ Kaggle Dual-T4 GPU Smart Split Packs Used (`{len(_KAGGLE_PACKS_USED)}` lecture(s) — 0 Audio API Calls!)"]
+                for kt in _KAGGLE_PACKS_USED:
+                    md_lines.append(f"- 🚀 `{kt}`")
             if _AUTO_REPAIRED_TITLES:
                 md_lines += ["", f"### 🔧 Auto-Healed & Short-Notes Upgraded Lectures (`{len(_AUTO_REPAIRED_TITLES)}` lecture(s), 0 AI calls)"]
                 for rt in _AUTO_REPAIRED_TITLES:
@@ -760,7 +770,7 @@ def _call_openai_compat_council(prov, mdl, sys_prompt, user_prompt, max_tokens=1
     }
     if prov == "openrouter":
         headers["HTTP-Referer"] = "https://ps-study-hub.pages.dev"
-        headers["X-Title"] = "Vidyagram Study Hub v21.5"
+        headers["X-Title"] = "Vidyagram Study Hub v21.6"
 
     if image_b64_list:
         content = [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b}"}} for b in image_b64_list]
@@ -1820,7 +1830,7 @@ def extract_every_unique_frame_grids(video_path, has_pdf=False, subject="maths",
     reasons_cnt = {}
     for e in events:
         reasons_cnt[e["reason"]] = reasons_cnt.get(e["reason"], 0) + 1
-    log(f"{tag}Every-Unique-Frame Scanner v21.5 ({step_sec}s streaming): {len(events)} frames -> {len(packed)} {mode_lbl} in {time.time()-t0:.1f}s | {reasons_cnt}")
+    log(f"{tag}Every-Unique-Frame Scanner v21.6 ({step_sec}s streaming): {len(events)} frames -> {len(packed)} {mode_lbl} in {time.time()-t0:.1f}s | {reasons_cnt}")
     events.clear()
     gc.collect()
     return packed
@@ -1919,7 +1929,7 @@ def get_subject_specific_rules(subject):
   6. Recreate EVERY board Alligation Cross, Successive Ratio Chain, Venn Diagram, or Geometry Sketch as a crisp inline `<svg class="hw-svg">`!"""
 
 
-def build_audio_frame_window_prompt(title, subject, win_idx, total_wins, start_sec, end_sec, lang_inst, add_extra, audio_transcript, num_grids, topic_ledger="", pdf_context="", frame_timeline_map=""):
+def build_audio_frame_window_prompt(title, subject, win_idx, total_wins, start_sec, end_sec, lang_inst, add_extra, audio_transcript, num_grids, topic_ledger="", pdf_context="", frame_timeline_map="", board_ocr_text=""):
     rng = f"{fmt_time(start_sec)} to {fmt_time(end_sec)}"
     if add_extra:
         extra_shield = (
@@ -1960,6 +1970,11 @@ BOARD WRITING FIDELITY RULES:
 - Whenever an image is marked `pre_erase`, extract the teacher's full board writing BEFORE they erased it so BOTH basic method & final short trick are preserved!
 - If the teacher draws a diagram/tree/chain/cross/Venn on the board, recreate it faithfully as a crisp creative `<svg class="hw-svg">`!
 """
+    ocr_block = (
+        f"\n=== KAGGLE GPU BOARD & HANDWRITING OCR TEXT ({rng}) ===\n"
+        "Cross-verify these GPU-extracted board spellings, equations & handwritten figures with the attached HD Board Images:\n"
+        f"{board_ocr_text[:9500]}\n"
+    ) if board_ocr_text else ""
     pdf_block = f"\nATTACHED CLASS PDF TEXT (Use for 100% EXACT questions, numbers, options & shift tags):\n{pdf_context[:14000]}\n" if pdf_context else ""
     subj_rules = get_subject_specific_rules(subject)
     visual_toolkit = get_creative_visual_toolkit(subject)
@@ -1970,7 +1985,7 @@ INPUTS PROVIDED TO YOU:
 1. VERBATIM TIMESTAMPED AUDIO TRANSCRIPT ({rng}) — every spoken explanation, verbal trick, exception, Marathi/Hindi/English nuance & memory hook.
 2. TIMESTAMPED HD BOARD WRITING FRAMES ({num_grids} image(s)) — exact board writing, equations, erased steps, arrows, spellings & diagrams synced via the Timeline Map below.
 3. ATTACHED CLASS PDF (if present) — exact question wording, numbers & options.
-{timeline_block}
+{timeline_block}{ocr_block}
 
 TOPPER STUDENT COMPREHENSIVE FAIR-COPY ARCHITECTURE (CLEAR, THOROUGH & EASY TO READ):
 Write like an AIR-1 Topper making a comprehensive, crystal-clear fair notebook — complete student-friendly explanations paired with crisp visual structure!
@@ -2362,7 +2377,7 @@ def _extract_div_inner_by_class(html_s, cls_name):
 
 def extract_dual_panes(raw_html):
     """
-    Cleanly splits a v21.5 dual-pane note into (full_body, short_body, short_kind).
+    Cleanly splits a v21.6 dual-pane note into (full_body, short_body, short_kind).
     - short_kind: 'ai' | 'auto' | ''
     - For legacy single-pane notes, returns (clean_full_body, '', '').
     """
@@ -2457,7 +2472,7 @@ def build_deterministic_short_notes(full_body_html):
 
 def generate_zero_loss_short_notes(full_body_html, title, subject, lang_inst, api_keys, key_idx=0, dur_sec=0, avoid_prov=None, tag=""):
     """
-    STAGE 3.5 (v21.5): ZERO-DATA-LOSS AI SHORT NOTES GENERATOR!
+    STAGE 3.5 (v21.6): ZERO-DATA-LOSS AI SHORT NOTES GENERATOR!
     - Runs on FREE Multi-AI Council (OpenRouter Nemotron 550B 1M / GLM 1M -> Groq -> Cloudflare) FIRST (0 Gemini quota!),
       with Gemini fallback, and mathematically guaranteed 0% data-loss deterministic fallback!
     - Compresses Full Notes into ultra-crisp arrow-format (`->`, `=>`, `∵`, `∴`) rapid-revision Short Notes
@@ -2529,14 +2544,14 @@ ABSOLUTE ZERO-DATA-LOSS RULES (NON-NEGOTIABLE):
 
 
 def _needs_html_repair(full_html):
-    """Fast (<1ms) detector for broken Handwritten HTML OR legacy notes missing the v21.5 Short Notes button."""
+    """Fast (<1ms) detector for broken Handwritten HTML OR legacy notes missing the v21.6 Short Notes button."""
     s = str(full_html or "").strip()
     if not s:
         return False
     # 1. Missing outer hw-register wrapper
     if not re.match(r'^<div[^>]*class="[^"]*\bhw-register\b[^"]*"[^>]*>', s, re.I):
         return True
-    # 2. Missing v21.5 Short Notes button / dual-pane structure
+    # 2. Missing v21.6 Short Notes button / dual-pane structure
     if 'class="hw-sn-bar"' not in s or 'class="hw-pane-short"' not in s or 'class="hw-sn-css"' not in s:
         return True
     # 3. Stray markdown --- / ___ / *** horizontal lines
@@ -2723,7 +2738,7 @@ def wrap_hw_register(title, inner_html, meta_label, subject="maths", short_html=
 
 def strip_hw_wrapper(raw_html):
     """
-    Safely extracts ONLY the clean Full Notes body HTML (automatically unwrapping v21.5 dual-pane
+    Safely extracts ONLY the clean Full Notes body HTML (automatically unwrapping v21.6 dual-pane
     .hw-pane-full / .hw-sn-css / .hw-sn-bar / .hw-pane-short as well as legacy .hw-register wrappers),
     and guarantees every window's <div> tags are balanced!
     """
@@ -2751,18 +2766,18 @@ def strip_hw_wrapper(raw_html):
 
 def repair_existing_notes_html_batch(lectures_meta, folders, smart_skip=True, upgrade_short_ai=False, api_keys=None):
     """
-    100% AUTOMATIC ZERO-AI-COST HTML SELF-HEALING + SHORT NOTES BUTTON UPGRADER (v21.5):
+    100% AUTOMATIC ZERO-AI-COST HTML SELF-HEALING + SHORT NOTES BUTTON UPGRADER (v21.6):
     - Runs automatically on push AND at the start of every normal Cloud run!
     - Repairs broken HTML AND adds the `📖 Full Notes | ⚡ Short Notes (0% Loss)` button to ALL existing notes!
     - When `upgrade_short_ai=True` (`mode=add_short_notes`), upgrades existing notes to AI-condensed 550B Short Notes!
     """
     all_noted = [l for l in (lectures_meta or []) if l.get("hasNotes")]
     if smart_skip and not upgrade_short_ai:
-        to_scan = [l for l in all_noted if str(l.get("notesVersion") or "").strip() != "v21.5"]
+        to_scan = [l for l in all_noted if str(l.get("notesVersion") or "").strip() not in ("v21.6", "v21.6")]
     else:
         to_scan = list(all_noted)
     if not to_scan:
-        log("🔧 [AUTO-REPAIR] All existing notes are already v21.5 verified clean with Short Notes button (0s)!")
+        log("🔧 [AUTO-REPAIR] All existing notes are already v21.6 verified clean with Short Notes button (0s)!")
         return 0
 
     t0 = time.time()
@@ -2794,7 +2809,7 @@ def repair_existing_notes_html_batch(lectures_meta, folders, smart_skip=True, up
         needs_ai_sn = upgrade_short_ai and (not is_pocket) and (sn_kind != "ai")
         needs_fix = _needs_html_repair(old_html) if not is_pocket else False
         if not needs_fix and not needs_ai_sn:
-            if smart_skip and str(lec.get("notesVersion") or "").strip() == "v21.5":
+            if smart_skip and str(lec.get("notesVersion") or "").strip() in ("v21.6", "v21.6"):
                 already_clean += 1
                 continue
             if not is_pocket and pane_full and pane_short:
@@ -2823,7 +2838,7 @@ def repair_existing_notes_html_batch(lectures_meta, folders, smart_skip=True, up
             if new_html != old_html:
                 lec["notesHtml"] = new_html
                 lec["notesUpdatedAt"] = int(time.time() * 1000)
-                lec["notesVersion"] = "v21.5"
+                lec["notesVersion"] = "v21.6"
                 save_r = backend_post({"action": "saveLecture", "lecture": lec, "published": lec.get("published", True), "replaceOldNotes": True})
                 if save_r.get("ok"):
                     fixed += 1
@@ -2899,9 +2914,153 @@ def dispatch_next_cloud_chain(settings, mode, target_ids, sync_folders, notes_la
 
 
 # ============================================================================
+# KAGGLE DUAL-T4 GPU SMART SPLIT BRIDGE (v21.6 — ZERO-FRICTION GITHUB RELEASE)
+# ============================================================================
+def _safe_pack_filename(lecture_id):
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(lecture_id or "")).strip("_")
+    return f"pack_{safe}.json.gz"
+
+
+def _github_auth_tokens(settings):
+    pat = str((settings or {}).get("ghToken") or "").strip()
+    out = []
+    if GITHUB_TOKEN_ENV:
+        out.append(("GITHUB_TOKEN", GITHUB_TOKEN_ENV))
+    if pat and pat != GITHUB_TOKEN_ENV:
+        out.append(("Admin PAT", pat))
+    return out
+
+
+def _get_kaggle_release_assets(settings):
+    """Fetches & caches the asset map of rolling GitHub Release `kaggle-packs-cache` (1 API call/run)."""
+    global _KAGGLE_ASSETS_CACHE
+    with _KAGGLE_ASSETS_LOCK:
+        if _KAGGLE_ASSETS_CACHE is not None:
+            return _KAGGLE_ASSETS_CACHE
+
+    repo = str((settings or {}).get("ghRepo") or GITHUB_REPO_ENV or "").strip()
+    if not repo:
+        with _KAGGLE_ASSETS_LOCK:
+            _KAGGLE_ASSETS_CACHE = {}
+        return {}
+
+    url = f"https://api.github.com/repos/{repo}/releases/tags/{quote(KAGGLE_PACK_TAG)}"
+    sess = get_session()
+    assets_map = {}
+    tokens = _github_auth_tokens(settings) or [("Public", "")]
+    for lbl, tok in tokens:
+        try:
+            hdrs = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+            if tok:
+                hdrs["Authorization"] = f"Bearer {tok}"
+            r = sess.get(url, headers=hdrs, timeout=25)
+            if r.status_code == 404:
+                break
+            if r.ok:
+                rel = r.json()
+                for a in (rel.get("assets") or []):
+                    nm = str(a.get("name") or "").strip()
+                    if nm:
+                        assets_map[nm] = a
+                if assets_map:
+                    log(f"⚡ [SMART SPLIT] Found {len(assets_map)} pre-extracted Kaggle Dual-T4 GPU Pack(s) in release '{KAGGLE_PACK_TAG}'!")
+                break
+        except Exception as e:
+            log(f"ℹ️ [SMART SPLIT] Release lookup ({lbl}) skipped: {e}")
+
+    with _KAGGLE_ASSETS_LOCK:
+        _KAGGLE_ASSETS_CACHE = assets_map
+    return assets_map
+
+
+def load_kaggle_smart_split_pack(lecture_id, settings, tag=""):
+    """
+    Downloads & decompresses a Kaggle GPU Smart Split Pack (`pack_{lid}.json.gz`) if present.
+    Returns (pack_dict, asset_id) or (None, None).
+    """
+    assets = _get_kaggle_release_assets(settings)
+    if not assets:
+        return None, None
+    fname = _safe_pack_filename(lecture_id)
+    asset = assets.get(fname) or assets.get(f"pack_{lecture_id}.json.gz")
+    if not asset:
+        return None, None
+
+    sess = get_session()
+    t0 = time.time()
+    api_url = asset.get("url")
+    browser_url = asset.get("browser_download_url")
+    raw_bytes = None
+
+    # Try authenticated GitHub API stream first (works on private & public repos)
+    for lbl, tok in _github_auth_tokens(settings):
+        if not api_url:
+            break
+        try:
+            r = sess.get(
+                api_url,
+                headers={"Authorization": f"Bearer {tok}", "Accept": "application/octet-stream"},
+                timeout=120,
+                allow_redirects=True,
+            )
+            if r.ok and len(r.content) > 200:
+                raw_bytes = r.content
+                break
+        except Exception:
+            continue
+
+    if raw_bytes is None and browser_url:
+        try:
+            r = sess.get(browser_url, timeout=120, allow_redirects=True)
+            if r.ok and len(r.content) > 200:
+                raw_bytes = r.content
+        except Exception:
+            pass
+
+    if not raw_bytes:
+        return None, None
+
+    try:
+        payload = json.loads(gzip.decompress(raw_bytes).decode("utf-8"))
+        if payload.get("audio_chunks") and isinstance(payload.get("hd_grids"), list):
+            log(
+                f"{tag}🚀 [SMART SPLIT HIT!] Loaded Kaggle GPU Pack ({len(raw_bytes)/1048576:.1f} MB) in {time.time()-t0:.1f}s | "
+                f"AudioChunks={len(payload['audio_chunks'])}, CleanBoards={len(payload['hd_grids'])}, "
+                f"Extractor={payload.get('extractor', 'Kaggle-GPU')} (0 Video Download · 0 Audio API Calls!)"
+            )
+            return payload, asset.get("id")
+    except Exception as e:
+        log(f"{tag}⚠️ [SMART SPLIT] Pack corrupt/unreadable ({e}) -> falling back to built-in video engine.")
+    return None, None
+
+
+def delete_kaggle_pack_asset(asset_id, settings, tag=""):
+    """Auto-cleans consumed Kaggle pack asset from GitHub Release so storage stays clean forever."""
+    if not (AUTO_DELETE_KAGGLE_PACK and asset_id):
+        return
+    repo = str((settings or {}).get("ghRepo") or GITHUB_REPO_ENV or "").strip()
+    if not repo:
+        return
+    del_url = f"https://api.github.com/repos/{repo}/releases/assets/{asset_id}"
+    sess = get_session()
+    for lbl, tok in _github_auth_tokens(settings):
+        try:
+            r = sess.delete(
+                del_url,
+                headers={"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
+                timeout=20,
+            )
+            if r.status_code in (200, 204):
+                log(f"{tag}🧹 [SMART SPLIT] Auto-cleaned consumed Kaggle pack asset #{asset_id} ({lbl}).")
+                return
+        except Exception:
+            continue
+
+
+# ============================================================================
 # CORE LECTURE PROCESSOR: AUDIO-FIRST + EVERY-UNIQUE-FRAME 2x2 HD GRIDS
 # ============================================================================
-def process_single_lecture(lec_meta, api_keys, drive_api_key, key_idx, lang_inst_default, folders=None, lectures_meta=None, parallel_jobs=1):
+def process_single_lecture(lec_meta, api_keys, drive_api_key, key_idx, lang_inst_default, folders=None, lectures_meta=None, parallel_jobs=1, settings=None):
     t_start = time.time()
     lid = lec_meta["id"]
     title = lec_meta.get("title") or lid
@@ -2921,11 +3080,27 @@ def process_single_lecture(lec_meta, api_keys, drive_api_key, key_idx, lang_inst
     has_pdf = bool(pdf_context.strip())
 
     raw_tmp = None
+    kaggle_asset_id = None
+    used_kaggle_pack = False
     try:
+        # ==================== v21.6 SMART SPLIT: CHECK FOR PRE-EXTRACTED KAGGLE DUAL-T4 GPU PACK FIRST! ====================
+        kpack, kaggle_asset_id = load_kaggle_smart_split_pack(lid, settings or {}, tag=tag)
         have_local_video = False
         dur_sec = 0
+        audio_chunks = []
+        hd_grids = []
 
-        if drive_id:
+        if kpack:
+            used_kaggle_pack = True
+            dur_sec = int(kpack.get("dur_sec") or 3600)
+            audio_chunks = kpack.get("audio_chunks") or []
+            hd_grids = kpack.get("hd_grids") or []
+            k_pdf = str(kpack.get("pdf_text") or "").strip()
+            if len(k_pdf) > len(pdf_context):
+                pdf_context = k_pdf[:28000]
+                has_pdf = bool(pdf_context.strip())
+                log(f"{tag}📚 [SMART SPLIT] Using Kaggle GPU Scanned-PDF OCR ({len(pdf_context)} chars)!")
+        elif drive_id:
             fd1, raw_tmp = tempfile.mkstemp(suffix=".mp4")
             os.close(fd1)
             download_drive_video(drive_id, drive_api_key, raw_tmp, tag=tag)
@@ -2945,18 +3120,18 @@ def process_single_lecture(lec_meta, api_keys, drive_api_key, key_idx, lang_inst
 
         part_htmls = []
 
-        if have_local_video and AUDIO_FRAME_ENGINE and HAS_VISION_TOOLS and shutil.which("ffmpeg"):
-            # ==================== v21.3 DUAL-TRACK AUDIO-FIRST + SHARP FULL-HD ENGINE ====================
-            eff_win_mins = 15 if (not has_pdf) else max(20, SEG_MINS)
-            vis_mode_txt = "1x1 FULL-HD (1280x720) + 15m Windows" if (not has_pdf) else f"PDF-Grounded + 2x2 HD Grids + {eff_win_mins}m Windows"
-            log(f"{tag}Duration {fmt_time(dur_sec)} | Mode=AUDIO-FIRST ({vis_mode_txt}) | PDF={'YES' if has_pdf else 'NO'}")
+        if used_kaggle_pack or (have_local_video and AUDIO_FRAME_ENGINE and HAS_VISION_TOOLS and shutil.which("ffmpeg")):
+            if not used_kaggle_pack:
+                # ==================== BUILT-IN DUAL-TRACK AUDIO-FIRST + SHARP FULL-HD ENGINE ====================
+                eff_win_mins = 15 if (not has_pdf) else max(20, SEG_MINS)
+                vis_mode_txt = "1x1 FULL-HD (1280x720) + 15m Windows" if (not has_pdf) else f"PDF-Grounded + 2x2 HD Grids + {eff_win_mins}m Windows"
+                log(f"{tag}Duration {fmt_time(dur_sec)} | Mode=AUDIO-FIRST ({vis_mode_txt}) | PDF={'YES' if has_pdf else 'NO'}")
 
-            # Run Stage A (Audio Verbatim Transcription across Keys) & Stage B (Unique Board Scanner) IN PARALLEL!
-            with ThreadPoolExecutor(max_workers=2) as prep_pool:
-                fut_aud = prep_pool.submit(transcribe_full_lecture_audio, raw_tmp, dur_sec, title, subject, api_keys, key_idx, eff_win_mins, tag)
-                fut_grd = prep_pool.submit(extract_every_unique_frame_grids, raw_tmp, has_pdf, subject, tag)
-                audio_chunks = fut_aud.result()
-                hd_grids = fut_grd.result()
+                with ThreadPoolExecutor(max_workers=2) as prep_pool:
+                    fut_aud = prep_pool.submit(transcribe_full_lecture_audio, raw_tmp, dur_sec, title, subject, api_keys, key_idx, eff_win_mins, tag)
+                    fut_grd = prep_pool.submit(extract_every_unique_frame_grids, raw_tmp, has_pdf, subject, tag)
+                    audio_chunks = fut_aud.result()
+                    hd_grids = fut_grd.result()
 
             total_wins = len(audio_chunks)
             win_results = [None] * total_wins
@@ -2965,7 +3140,6 @@ def process_single_lecture(lec_meta, api_keys, drive_api_key, key_idx, lang_inst
             def _pdf_slice_for_window(wi, tot_w):
                 if not pdf_context:
                     return ""
-                # Send FULL PDF to EVERY window if <= 14K chars; otherwise send overlapping slice so NO late-lecture question misses PDF text!
                 if len(pdf_context) <= 14000 or tot_w <= 1:
                     return pdf_context
                 span = len(pdf_context) // tot_w
@@ -2975,29 +3149,35 @@ def process_single_lecture(lec_meta, api_keys, drive_api_key, key_idx, lang_inst
 
             def _run_window(wi, ach):
                 s_s, e_s, a_txt = ach["start"], ach["end"], ach["text"]
-                w_grid_objs = [g for g in hd_grids if g["t_end"] >= s_s - 5 and g["t_start"] <= e_s + 5]
+                w_grid_objs = [g for g in hd_grids if g.get("t_end", 0) >= s_s - 5 and g.get("t_start", 0) <= e_s + 5]
                 if len(w_grid_objs) > max_imgs_per_win:
                     idxs = np.linspace(0, len(w_grid_objs) - 1, max_imgs_per_win, dtype=int)
                     w_grid_objs = [w_grid_objs[k] for k in idxs]
                 w_grids = [g["b64"] for g in w_grid_objs]
                 map_lines = []
+                ocr_lines = []
                 for gi, gobj in enumerate(w_grid_objs, 1):
                     slots_txt = " | ".join(gobj.get("slots") or [fmt_time(gobj.get("t_start", 0))])
                     mode_tag = "1x1 Full-HD Board" if gobj.get("mode") == "1x1_full_hd" else "2x2 HD Board Grid"
                     map_lines.append(f"- Image #{gi} ({mode_tag}): {slots_txt}")
+                    ocr_t = str(gobj.get("ocr_text") or "").strip()
+                    if ocr_t:
+                        ocr_lines.append(f"[Image #{gi} · {slots_txt}]\n{ocr_t}")
                 frame_timeline_map = "\n".join(map_lines)
+                win_board_ocr = "\n".join(ocr_lines)
                 win_pdf = _pdf_slice_for_window(wi, total_wins)
                 prompt = build_audio_frame_window_prompt(
                     title, subject, wi + 1, total_wins, s_s, e_s, lang_inst, ADD_EXTRA,
                     a_txt, len(w_grids), topic_ledger=topic_ledger, pdf_context=win_pdf,
-                    frame_timeline_map=frame_timeline_map
+                    frame_timeline_map=frame_timeline_map, board_ocr_text=win_board_ocr
                 )
                 t_w = time.time()
                 img_lbl = "1x1 Full-HD frames" if (not has_pdf) else "2x2 HD grids"
-                log(f"{tag}Window {wi+1}/{total_wins} ({fmt_time(s_s)}-{fmt_time(e_s)}) | Audio={len(a_txt)} chars + {len(w_grids)} {img_lbl} + PDF={len(win_pdf)} chars...")
+                ocr_lbl = f" + BoardOCR={len(win_board_ocr)}c" if win_board_ocr else ""
+                log(f"{tag}Window {wi+1}/{total_wins} ({fmt_time(s_s)}-{fmt_time(e_s)}) | Audio={len(a_txt)} chars + {len(w_grids)} {img_lbl}{ocr_lbl} + PDF={len(win_pdf)} chars...")
                 out_h, used_mdl, _ = call_gemini_multimodal_multi_key(
                     api_keys, prompt, w_grids, max_tokens=24576,
-                    start_key_idx=(key_idx + wi), prefer_pro=False, tag=f"{tag}[W{wi+1}] "
+                    start_key_idx=(key_idx * 3 + wi), prefer_pro=False, tag=f"{tag}[W{wi+1}] "
                 )
                 log(f"{tag}Window {wi+1}/{total_wins} done in {time.time()-t_w:.1f}s ({len(out_h)} chars · {used_mdl})")
                 return wi, strip_hw_wrapper(out_h)
@@ -3163,20 +3343,27 @@ def process_single_lecture(lec_meta, api_keys, drive_api_key, key_idx, lang_inst
         with _QUOTA_LOCK:
             _QUALITY_REPORTS.append({"title": title, "subject": subject, "score": q_score, "critic": pol_mdl_label, "stats": q_stats})
 
-        # ==================== STAGE 5 (v21.5): ZERO-DATA-LOSS SHORT NOTES BUTTON ====================
+        # ==================== STAGE 5 (v21.6): ZERO-DATA-LOSS SHORT NOTES BUTTON ====================
         short_html, short_kind = generate_zero_loss_short_notes(
             body_html, title, subject, lang_inst, api_keys,
             key_idx=key_idx, dur_sec=dur_sec, avoid_prov=critic_prov_used, tag=tag
         )
 
-        meta_lbl = f"⏱ {fmt_time(dur_sec)} · {subject.upper()} · V21.5 Master ({q_score}/100) · {time.strftime('%d %b %Y')}"
+        engine_badge = "Kaggle-GPU + V21.6 Turbo" if used_kaggle_pack else "V21.6 Turbo Master"
+        meta_lbl = f"⏱ {fmt_time(dur_sec)} · {subject.upper()} · {engine_badge} ({q_score}/100) · {time.strftime('%d %b %Y')}"
         final_html = wrap_hw_register(title, body_html, meta_lbl, subject=subject, short_html=short_html, short_kind=short_kind)
         full_lec["notesHtml"] = final_html
         full_lec["notesUpdatedAt"] = int(time.time() * 1000)
-        full_lec["notesVersion"] = "v21.5"
+        full_lec["notesVersion"] = "v21.6"
         save_res = backend_post({"action": "saveLecture", "lecture": full_lec, "published": full_lec.get("published", True), "replaceOldNotes": True})
         if not save_res.get("ok"):
             raise RuntimeError(save_res.get("error") or "saveLecture failed")
+
+        if used_kaggle_pack:
+            with _QUOTA_LOCK:
+                _KAGGLE_PACKS_USED.append(title)
+            if kaggle_asset_id:
+                delete_kaggle_pack_asset(kaggle_asset_id, settings or {}, tag=tag)
 
         with _LEDGER_LOCK:
             _TOPIC_LEDGER_CACHE[lid] = extract_ledger_summary_from_html(lid, title, final_html)
@@ -3194,20 +3381,39 @@ def process_single_lecture(lec_meta, api_keys, drive_api_key, key_idx, lang_inst
 # ============================================================================
 # PARALLEL WAVE ENGINE + TOPIC SYNC + COMPLETE TOPIC BOOK & POCKET SHEET
 # ============================================================================
-def run_lecture_batch_parallel(lectures, api_keys, drive_api_key, lang_inst, folders=None, all_lectures_meta=None, t_boot=None):
+def run_lecture_batch_parallel(lectures, api_keys, drive_api_key, lang_inst, folders=None, all_lectures_meta=None, t_boot=None, settings=None):
     if not lectures:
         return {"done": [], "failed": [], "remaining": []}
 
     t_ref = t_boot or time.time()
-    workers = min(len(api_keys), len(lectures), MAX_PARALLEL_LECTURES)
+    healthy_keys_cnt = sum(1 for k in api_keys if not is_key_dead(k)) or 1
+    # Smart 4x Parallel Turbo Auto-Scaling: full 4x on 8-10 keys, safe 3x on 5-7 keys, 2x on 2-4 keys
+    if healthy_keys_cnt >= 8:
+        key_cap = MAX_PARALLEL_LECTURES
+    elif healthy_keys_cnt >= 5:
+        key_cap = min(MAX_PARALLEL_LECTURES, 3)
+    else:
+        key_cap = min(MAX_PARALLEL_LECTURES, max(1, healthy_keys_cnt))
+    workers = min(len(lectures), key_cap)
+    # Pre-warm Kaggle Smart Split release asset index once before parallel wave starts
+    if settings is not None:
+        _get_kaggle_release_assets(settings)
     log(
-        f"TURBO AUDIO-FIRST ENGINE v21.5: {len(lectures)} lecture(s) | {workers} parallel worker(s) | "
-        f"{len(api_keys)} Account Key(s) | Safe Auto-Relay limit={MAX_RUN_MINUTES} min"
+        f"🚀 4x PARALLEL TURBO + SMART SPLIT ENGINE v21.6: {len(lectures)} lecture(s) | {workers} parallel worker(s) | "
+        f"SegConc={SEG_CONCURRENCY} | {healthy_keys_cnt}/{len(api_keys)} Healthy Key(s) | Safe Auto-Relay limit={MAX_RUN_MINUTES} min"
     )
 
     done_lecs, failed_lecs, remaining_lecs = [], [], []
     wave_size = max(1, workers)
     total_waves = (len(lectures) + wave_size - 1) // wave_size
+
+    def _run_staggered(lec_obj, k_idx, p_jobs, delay_s):
+        if delay_s > 0:
+            time.sleep(delay_s)
+        return process_single_lecture(
+            lec_obj, api_keys, drive_api_key, k_idx, lang_inst,
+            folders=folders, lectures_meta=all_lectures_meta, parallel_jobs=p_jobs, settings=settings
+        )
 
     for w_idx in range(0, len(lectures), wave_size):
         elapsed_min = (time.time() - t_ref) / 60.0
@@ -3218,12 +3424,12 @@ def run_lecture_batch_parallel(lectures, api_keys, drive_api_key, lang_inst, fol
 
         wave = lectures[w_idx : w_idx + wave_size]
         w_num = (w_idx // wave_size) + 1
-        log(f"--- Wave {w_num}/{total_waves} ({len(wave)} lecture(s) | elapsed {elapsed_min:.1f} min) ---")
+        log(f"--- Wave {w_num}/{total_waves} ({len(wave)} parallel lecture(s) | elapsed {elapsed_min:.1f} min) ---")
 
         if len(wave) == 1 or workers <= 1:
             for offset, lec in enumerate(wave):
                 try:
-                    if process_single_lecture(lec, api_keys, drive_api_key, w_idx + offset, lang_inst, folders=folders, lectures_meta=all_lectures_meta, parallel_jobs=1):
+                    if _run_staggered(lec, w_idx + offset, 1, 0):
                         done_lecs.append(lec)
                     else:
                         failed_lecs.append(lec)
@@ -3233,7 +3439,7 @@ def run_lecture_batch_parallel(lectures, api_keys, drive_api_key, lang_inst, fol
         else:
             with ThreadPoolExecutor(max_workers=len(wave)) as pool:
                 future_map = {
-                    pool.submit(process_single_lecture, lec, api_keys, drive_api_key, w_idx + offset, lang_inst, folders, all_lectures_meta, len(wave)): lec
+                    pool.submit(_run_staggered, lec, w_idx + offset, len(wave), offset * 0.8): lec
                     for offset, lec in enumerate(wave)
                 }
                 for fut in as_completed(future_map):
@@ -3256,7 +3462,7 @@ def run_lecture_batch_parallel(lectures, api_keys, drive_api_key, lang_inst, fol
                 remaining_lecs.extend(retry_list[r_idx:])
                 break
             try:
-                if process_single_lecture(lec, api_keys, drive_api_key, r_idx + 1, lang_inst, folders=folders, lectures_meta=all_lectures_meta, parallel_jobs=1):
+                if _run_staggered(lec, r_idx + 2, 1, 0):
                     done_lecs.append(lec)
                 else:
                     failed_lecs.append(lec)
@@ -3334,7 +3540,7 @@ TASK ON "{ltitle}":
                         sn_sync, sn_k = generate_zero_loss_short_notes(sp_out, ltitle, subject, eff_lang, api_keys, key_idx=idx, tag=f"[SYNC:{ltitle[:18]}] ")
                         lec["notesHtml"] = wrap_hw_register(ltitle, sp_out, f"🔗 Synced · {subject.upper()} · {time.strftime('%d %b %Y')}", subject=subject, short_html=sn_sync, short_kind=sn_k)
                         lec["notesUpdatedAt"] = int(time.time() * 1000)
-                        lec["notesVersion"] = "v21.5"
+                        lec["notesVersion"] = "v21.6"
                         backend_post({"action": "saveLecture", "lecture": lec, "published": lec.get("published", True), "replaceOldNotes": True})
                         body = sp_out
             except Exception as se:
@@ -3457,7 +3663,7 @@ def compile_topic_folder(folder_id, folders, lectures_meta, api_keys, drive_api_
 
     unified = audit_and_clean_notes_html("\n".join(merged_parts), tag=f"[COMPILE:{topic_name[:16]}] ")
     comp_short, comp_sn_kind = generate_zero_loss_short_notes(unified, f"{topic_name} — Complete Topic Notes", subject, eff_lang, api_keys, tag=f"[COMPILE:{topic_name[:16]}] ")
-    compiled_html = wrap_hw_register(f"{topic_name} — Complete Topic Notes", unified, f"{len(loaded)} Classes · Zero-Repetition Fair Copy · V21.5", subject=subject, short_html=comp_short, short_kind=comp_sn_kind)
+    compiled_html = wrap_hw_register(f"{topic_name} — Complete Topic Notes", unified, f"{len(loaded)} Classes · Zero-Repetition Fair Copy · V21.6", subject=subject, short_html=comp_short, short_kind=comp_sn_kind)
 
     existing_masters = [l for l in lectures_meta if detect_category(l) == folder_id and str(l.get("chapterTag") or "").upper() == "MASTER"]
     master_id = existing_masters[0]["id"] if existing_masters else f"lec_master_{re.sub(r'[^a-zA-Z0-9]', '_', folder_id)}_{int(time.time()*1000)}"
@@ -3473,7 +3679,7 @@ def compile_topic_folder(folder_id, folders, lectures_meta, api_keys, drive_api_
         "youtubeId": "", "videoUrl": "", "videoType": "",
         "notesHtml": compiled_html,
         "notesUpdatedAt": int(time.time() * 1000),
-        "notesVersion": "v21.5",
+        "notesVersion": "v21.6",
         "pdfs": [], "pdfUrl": "", "pdfDownloadUrl": "",
         "linkedExamIds": [], "linkedExamId": "", "published": True,
     }
@@ -3508,7 +3714,7 @@ def compile_topic_folder(folder_id, folders, lectures_meta, api_keys, drive_api_
                 "youtubeId": "", "videoUrl": "", "videoType": "",
                 "notesHtml": pocket_html,
                 "notesUpdatedAt": int(time.time() * 1000),
-                "notesVersion": "v21.5",
+                "notesVersion": "v21.6",
                 "pdfs": [], "pdfUrl": "", "pdfDownloadUrl": "",
                 "linkedExamIds": [], "linkedExamId": "", "published": True,
             }
@@ -3529,7 +3735,7 @@ def main():
         raise RuntimeError("Missing BACKEND_URL or ADMIN_PIN in GitHub Repository Secrets!")
 
     log(
-        f"Booting AUDIO-FIRST + EVERY-UNIQUE-FRAME HD + MULTI-ACCOUNT WORKER v21.5 "
+        f"Booting AUDIO-FIRST + EVERY-UNIQUE-FRAME HD + MULTI-ACCOUNT WORKER v21.6 "
         f"(Mode={TASK_MODE}, Chain={CHAIN_DEPTH}/{MAX_CHAIN_DEPTH}, AudioFrame={'ON' if (AUDIO_FRAME_ENGINE and HAS_VISION_TOOLS) else 'OFF'}, "
         f"Lang={NOTES_LANG}, Seg={SEG_MINS}m, SegConc={SEG_CONCURRENCY})"
     )
@@ -3548,7 +3754,7 @@ def main():
         if summary_path:
             try:
                 lines_md = [
-                    "## 🔧 Study Hub Automatic HTML Self-Healing Report (v21.5)",
+                    "## 🔧 Study Hub Automatic HTML Self-Healing Report (v21.6)",
                     f"- **Auto-Repaired Lectures:** `{fixed_cnt}` | **AI Quota Used:** `0 calls` | **Time:** `{elapsed_s:.1f}s`",
                     "",
                 ]
@@ -3558,7 +3764,7 @@ def main():
                     sf.write("\n".join(lines_md) + "\n\n")
             except Exception:
                 pass
-        log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v21.5 finished Auto-HTML Repair in {elapsed_s:.1f}s! Repaired={fixed_cnt}")
+        log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v21.6 finished Auto-HTML Repair in {elapsed_s:.1f}s! Repaired={fixed_cnt}")
         return
 
     # AUTOMATIC SELF-HEALING PASS ON EVERY NORMAL RUN (0 AI calls, ~5s!):
@@ -3622,9 +3828,9 @@ def main():
         else:
             targets = [l for l in lectures_meta if not is_master_lecture(l) and (l.get("hasVideo") or l.get("videoUrl") or l.get("youtubeId")) and not l.get("hasNotes")]
         targets.sort(key=lambda x: (detect_category(x), int(x.get("order") or 9999)))
-        log(f"Queued {len(targets)} lecture(s) for v21.5 FINAL MASTER (Full + Zero-Loss Short Notes Toggle + Topper Structure + Board-Voice Sync + Creative SVG + Auto-Heal) Audio-First + Every-Unique-Frame Notes.")
+        log(f"Queued {len(targets)} lecture(s) for v21.6 FINAL MASTER (4x Parallel Turbo + Kaggle GPU Smart Split + Full/Short Notes Toggle + Topper Structure + Creative SVG + Auto-Heal) Audio-First + Every-Unique-Frame Notes.")
 
-        res = run_lecture_batch_parallel(targets, api_keys, drive_api_key, lang_inst, folders=folders, all_lectures_meta=lectures_meta, t_boot=t_boot)
+        res = run_lecture_batch_parallel(targets, api_keys, drive_api_key, lang_inst, folders=folders, all_lectures_meta=lectures_meta, t_boot=t_boot, settings=settings)
         done_lecs, failed_lecs, rem_lecs = res["done"], res["failed"], res["remaining"]
         done_cnt, fail_cnt = len(done_lecs), len(failed_lecs)
 
@@ -3651,7 +3857,7 @@ def main():
         log("=== FREE MULTI-AI COUNCIL USAGE ===")
         for pm, ust in _COUNCIL_USAGE.items():
             log(f"   • {pm:<45} | {ust['calls']:3d} calls | ~{ust['est_tokens']:,} tokens")
-    log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v21.5 FINAL MASTER (Full + Zero-Loss Short Notes Toggle + Topper Structure + Board-Voice Sync + Creative SVG + Auto-Heal) finished in {elapsed_min:.1f} min! Completed={done_cnt}, Failed={fail_cnt}{relay_txt}")
+    log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v21.6 FINAL MASTER (4x Parallel Turbo + Kaggle GPU Smart Split + Full/Short Notes Toggle + Topper Structure + Creative SVG + Auto-Heal) finished in {elapsed_min:.1f} min! Completed={done_cnt}, Failed={fail_cnt}{relay_txt}")
 
 
 if __name__ == "__main__":
