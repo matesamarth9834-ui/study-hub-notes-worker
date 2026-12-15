@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Task mode: missing | repair_html | rewrite_all | lectures | compile_topic | sync_topic | sync_only'
+        description: 'Task mode: missing | repair_html | add_short_notes | rewrite_all | lectures | compile_topic | sync_topic | sync_only'
         required: true
         default: 'missing'
       target_ids:
@@ -69,13 +69,13 @@ jobs:
         if: ${{ github.event_name == 'push' || github.event.inputs.mode == 'repair_html' }}
         run: pip install --quiet requests
 
-      - name: Install v21.3.3 Audio-First & Every-Unique-Frame Libraries
+      - name: Install v21.5 Audio-First & Every-Unique-Frame Libraries
         if: ${{ github.event_name != 'push' && github.event.inputs.mode != 'repair_html' }}
         run: |
           pip install --quiet requests pypdf opencv-python-headless Pillow numpy yt-dlp sympy nltk
           python3 -c "import nltk; nltk.download('wordnet', quiet=True); nltk.download('omw-1.4', quiet=True)"
 
-      - name: Run v21.3.3 Auto-Healing + Audio-First Multi-AI Council Notes Worker
+      - name: Run v21.5 Auto-Healing + Audio-First Multi-AI Council Notes Worker
         env:
           BACKEND_URL: ${{ secrets.BACKEND_URL }}
           ADMIN_PIN: ${{ secrets.ADMIN_PIN }}
