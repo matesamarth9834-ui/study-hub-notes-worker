@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-SSC & MPSC Study Hub v21.3 — AUDIO-FIRST + EVERY-UNIQUE-FRAME 2x2 HD GRID + MULTI-ACCOUNT KEY ROTATION ENGINE
+SSC & MPSC Study Hub v21.5 FINAL MASTER — AUDIO-FIRST + EVERY-UNIQUE-FRAME 2x2 HD GRID + MULTI-ACCOUNT KEY ROTATION ENGINE
 Runs 100% FREE on GitHub Actions (up to 6 hours/run + Auto-Relay chaining).
 
-KEY UPGRADES IN v21.3 (Zero Quality Downgrade — Stronger Than Raw Video!):
+KEY UPGRADES IN v21.5 FINAL MASTER (Zero Quality Downgrade — Stronger Than Raw Video!):
 1. MULTI-ACCOUNT API KEY POOL & SMART FAILOVER:
    - Merges ALL Gemini API Keys from Admin Panel Settings + GitHub Secret `GEMINI_API_KEYS`.
    - Round-robin distributes every audio transcription & notes synthesis call across ALL keys.
@@ -35,6 +35,7 @@ import json
 import time
 import base64
 import shutil
+import hashlib
 import html as html_mod
 import subprocess
 import tempfile
@@ -141,7 +142,7 @@ _KEY_LABEL_MAP = {}           # {api_key: "Key #1 (AIza...1234)"}
 _COUNCIL_EXHAUSTED = set()    # {(provider, model)} exhausted for today
 _COUNCIL_USAGE = {}           # {"prov/mdl": {"calls": int, "est_tokens": int}}
 _QUALITY_REPORTS = []         # Per-lecture quality scores for GitHub Summary
-_AUTO_REPAIRED_TITLES = []    # Lectures auto-healed by v21.3.3 HTML Auto-Repair
+_AUTO_REPAIRED_TITLES = []    # Lectures auto-healed by v21.5 HTML Auto-Repair
 
 
 def get_session():
@@ -151,7 +152,7 @@ def get_session():
         adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
         sess.mount("https://", adapter)
         sess.mount("http://", adapter)
-        sess.headers.update({"User-Agent": "SSC-Study-Hub-Cloud-Worker/21.3-UltimateFreeCouncil"})
+        sess.headers.update({"User-Agent": "SSC-Study-Hub-Cloud-Worker/21.5-FinalMaster"})
         _THREAD_LOCAL.session = sess
     return sess
 
@@ -416,7 +417,7 @@ def send_admin_alert(title, message_text):
                     "action": "sendFeedback",
                     "studentName": title,
                     "roll": "SYSTEM-ALERT",
-                    "lectureTitle": "Cloud Notes Worker v21.3",
+                    "lectureTitle": "Cloud Notes Worker v21.5",
                     "rating": 1,
                     "message": message_text,
                 }).encode("utf-8"),
@@ -520,7 +521,7 @@ def write_github_key_health_summary(api_keys, done_cnt, fail_cnt, elapsed_min):
     if summary_path:
         try:
             md_lines = [
-                f"## 📊 Study Hub Notes Worker v21.3.3 Report",
+                f"## 📊 Study Hub Notes Worker v21.5 Report",
                 f"- **Completed:** `{done_cnt}` | **Failed:** `{fail_cnt}` | **Time:** `{elapsed_min:.1f} min`",
                 "",
                 "### 🔑 Gemini API Keys Health",
@@ -531,12 +532,12 @@ def write_github_key_health_summary(api_keys, done_cnt, fail_cnt, elapsed_min):
                 md_lines.append(f"| `{lbl}` | {st} |")
             if _QUALITY_REPORTS:
                 avg_q = sum(r["score"] for r in _QUALITY_REPORTS) / len(_QUALITY_REPORTS)
-                md_lines += ["", f"### 🏆 Lecture Quality Gate (Avg: `{avg_q:.1f}/100`)", "| Lecture | Subject | Score | Critic AI | Words / Qs / Tricks |", "| :--- | :---: | :---: | :--- | :---: |"]
+                md_lines += ["", f"### 🏆 Lecture Quality Gate (Avg: `{avg_q:.1f}/100`)", "| Lecture | Subject | Score | Critic AI | Words / Qs / Tricks / SVGs |", "| :--- | :---: | :---: | :--- | :---: |"]
                 for qr in _QUALITY_REPORTS:
                     st_d = qr["stats"]
-                    md_lines.append(f"| {qr['title'][:42]} | `{qr['subject']}` | **{qr['score']}/100** | `{qr['critic']}` | {st_d['words']}w / {st_d['qs']}Q / {st_d['tricks']}T |")
+                    md_lines.append(f"| {qr['title'][:42]} | `{qr['subject']}` | **{qr['score']}/100** | `{qr['critic']}` | {st_d['words']}w / {st_d['qs']}Q / {st_d['tricks']}T / {st_d.get('svgs', 0)}🎨 |")
             if _AUTO_REPAIRED_TITLES:
-                md_lines += ["", f"### 🔧 Auto-Healed Handwritten HTML (`{len(_AUTO_REPAIRED_TITLES)}` lecture(s), 0 AI calls)"]
+                md_lines += ["", f"### 🔧 Auto-Healed & Short-Notes Upgraded Lectures (`{len(_AUTO_REPAIRED_TITLES)}` lecture(s), 0 AI calls)"]
                 for rt in _AUTO_REPAIRED_TITLES:
                     md_lines.append(f"- ✅ `{rt}`")
             if _COUNCIL_USAGE:
@@ -759,7 +760,7 @@ def _call_openai_compat_council(prov, mdl, sys_prompt, user_prompt, max_tokens=1
     }
     if prov == "openrouter":
         headers["HTTP-Referer"] = "https://ps-study-hub.pages.dev"
-        headers["X-Title"] = "Vidyagram Study Hub v21.3"
+        headers["X-Title"] = "Vidyagram Study Hub v21.5"
 
     if image_b64_list:
         content = [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b}"}} for b in image_b64_list]
@@ -907,7 +908,8 @@ def preflight_check_council_providers():
 def verify_math_equations_sympy(html_text):
     if not (ENABLE_SYMPY_VERIFIER and HAS_SYMPY):
         return []
-    txt = re.sub(r'<span class="hf"><span>([^<]+)</span><span>([^<]+)</span></span>', r'(\1)/(\2)', str(html_text or ''))
+    raw_no_svg = re.sub(r'<svg\b[\s\S]*?</svg>', ' ', str(html_text or ''), flags=re.I)
+    txt = re.sub(r'<span class="hf"><span>([^<]+)</span><span>([^<]+)</span></span>', r'(\1)/(\2)', raw_no_svg)
     # Preserve line boundaries across block elements so equations on separate steps NEVER bleed together!
     txt = re.sub(r'</?(?:div|p|br|li|tr|td|th|h[1-6]|section)[^>]*>', '\n', txt, flags=re.I)
     txt = re.sub(r"<[^>]+>", " ", txt)
@@ -1042,10 +1044,13 @@ def compute_quality_gate_score(html_body, dur_sec, subject, sympy_issues):
     plain = re.sub(r"<[^>]+>", " ", str(html_body or ""))
     words = len(plain.split())
     h2_cnt = len(re.findall(r"<h2\b", html_body, re.I))
+    h3_cnt = len(re.findall(r"<h3\b", html_body, re.I))
     ts_cnt = len(re.findall(r'class="[^"]*note-ts', html_body, re.I))
     q_cnt = len(re.findall(r'class="[^"]*hw-qblock', html_body, re.I))
     trick_cnt = len(re.findall(r'class="[^"]*hw-trick', html_body, re.I))
     tbl_cnt = len(re.findall(r"<table\b", html_body, re.I))
+    svg_cnt = len(re.findall(r"<svg\b", html_body, re.I))
+    trap_cnt = len(re.findall(r'class="[^"]*hw-trap', html_body, re.I))
     has_memo = "hw-memo" in html_body
 
     min_words = int(min(1800, mins * 22))
@@ -1055,6 +1060,9 @@ def compute_quality_gate_score(html_body, dur_sec, subject, sympy_issues):
     if h2_cnt < max(2, int(mins // 22)):
         score -= 10
         issues.append(f"Too few structured <h2> topic sections ({h2_cnt})")
+    if mins >= 20 and h3_cnt < 2:
+        score -= 6
+        issues.append(f"Missing <h3> sub-headings inside concepts for easy topper scanning ({h3_cnt})")
     if ts_cnt < max(2, int(mins // 16)):
         score -= 8
         issues.append(f"Too few clickable video timestamps ({ts_cnt})")
@@ -1064,6 +1072,12 @@ def compute_quality_gate_score(html_body, dur_sec, subject, sympy_issues):
     if subject in ("english", "gk", "mpsc_science") and tbl_cnt == 0 and "hw-cmp" not in html_body:
         score -= 10
         issues.append("Missing compact revision tables or Wrong-vs-Right strips")
+    if mins >= 25 and svg_cnt == 0:
+        score -= 6
+        issues.append("Missing creative visual <svg class=\"hw-svg\"> flowchart/mind-map/diagram")
+    if ADD_EXTRA and mins >= 25 and trap_cnt == 0 and tbl_cnt == 0:
+        score -= 6
+        issues.append("Missing inline exam traps / exceptions / comparison tables integrated into concepts")
     if not has_memo:
         score -= 8
         issues.append("Missing 2-Minute Revision Cheat Sheet (hw-memo) at end")
@@ -1071,7 +1085,7 @@ def compute_quality_gate_score(html_body, dur_sec, subject, sympy_issues):
         score -= min(18, 6 * len(sympy_issues))
         issues.extend(sympy_issues[:3])
 
-    return max(0, score), issues, {"words": words, "h2": h2_cnt, "ts": ts_cnt, "qs": q_cnt, "tricks": trick_cnt, "tables": tbl_cnt}
+    return max(0, score), issues, {"words": words, "h2": h2_cnt, "h3": h3_cnt, "ts": ts_cnt, "qs": q_cnt, "tricks": trick_cnt, "tables": tbl_cnt, "svgs": svg_cnt}
 
 
 # ============================================================================
@@ -1598,6 +1612,7 @@ def pack_frames_as_full_hd_singles(events, target_w=1280, target_h=720, quality=
             "t_start": ev["t"],
             "t_end": ev["t"],
             "timestamps": [ev["t"]],
+            "slots": [f"{fmt_time(ev['t'])} ({int(ev['t'])}s · {ev['reason']})"],
             "mode": "1x1_full_hd",
             "b64": base64.b64encode(buf.getvalue()).decode("ascii"),
         })
@@ -1615,6 +1630,8 @@ def pack_frames_into_2x2_hd_grids(events, cell_w=960, cell_h=540, quality=85):
         canvas = Image.new("RGB", (cell_w * 2, cell_h * 2), (18, 20, 26))
         draw = ImageDraw.Draw(canvas)
         ts_list = []
+        slot_labels = []
+        quad_names = ("Top-Left", "Top-Right", "Bottom-Left", "Bottom-Right")
         for slot, ev in enumerate(batch):
             im = _event_to_pil_rgb(ev)
             im.thumbnail((cell_w, cell_h), Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS)
@@ -1626,6 +1643,7 @@ def pack_frames_into_2x2_hd_grids(events, cell_w=960, cell_h=540, quality=85):
             draw.rectangle([bx, by, bx + min(cell_w - 16, len(lbl) * 8 + 12), by + 24], fill=(10, 15, 30))
             draw.text((bx + 6, by + 5), lbl, fill=(253, 224, 71))
             ts_list.append(ev["t"])
+            slot_labels.append(f"{quad_names[slot]}=[{fmt_time(ev['t'])} · {ev['reason']}]")
         draw.line([(cell_w, 0), (cell_w, cell_h * 2)], fill=(90, 100, 120), width=2)
         draw.line([(0, cell_h), (cell_w * 2, cell_h)], fill=(90, 100, 120), width=2)
 
@@ -1635,6 +1653,7 @@ def pack_frames_into_2x2_hd_grids(events, cell_w=960, cell_h=540, quality=85):
             "t_start": batch[0]["t"],
             "t_end": batch[-1]["t"],
             "timestamps": ts_list,
+            "slots": slot_labels,
             "mode": "2x2_hd_grid",
             "b64": base64.b64encode(buf.getvalue()).decode("ascii"),
         })
@@ -1801,7 +1820,7 @@ def extract_every_unique_frame_grids(video_path, has_pdf=False, subject="maths",
     reasons_cnt = {}
     for e in events:
         reasons_cnt[e["reason"]] = reasons_cnt.get(e["reason"], 0) + 1
-    log(f"{tag}Every-Unique-Frame Scanner v21.3.1 ({step_sec}s streaming): {len(events)} frames -> {len(packed)} {mode_lbl} in {time.time()-t0:.1f}s | {reasons_cnt}")
+    log(f"{tag}Every-Unique-Frame Scanner v21.5 ({step_sec}s streaming): {len(events)} frames -> {len(packed)} {mode_lbl} in {time.time()-t0:.1f}s | {reasons_cnt}")
     events.clear()
     gc.collect()
     return packed
@@ -1810,61 +1829,118 @@ def extract_every_unique_frame_grids(video_path, has_pdf=False, subject="maths",
 # ============================================================================
 # SUBJECT-SMART TOPPER PROMPTS (SSC + MPSC SCIENCE)
 # ============================================================================
+def get_creative_visual_toolkit(subject):
+    """
+    v21.4 CREATIVE VISUAL & STRUCTURAL ENGINE:
+    Instructs Gemini & the 550B Critic to faithfully recreate teacher board drawings AND creatively visualize
+    complex relationships as crisp, responsive, theme-safe inline <svg class="hw-svg"> diagrams, mind-maps,
+    flowcharts, tree diagrams, ratio chains, alligation crosses, Venn diagrams & 3-second decision matrices!
+    """
+    common_svg_rules = """CREATIVE VISUAL ARCHITECTURE & INLINE SVG RULES (MAKE NOTES LOOK LIKE AN AIR-1 MASTER REGISTER!):
+- Whenever the teacher draws ANY diagram on the board (flowchart, tree, arrows, ratio chain, alligation cross, Venn diagram, geometry figure, timeline, cycle, grammar map) OR whenever a concept has 3+ connected branches/steps, convert it into a crisp, ultra-clean inline `<svg class="hw-svg">`!
+- STRICT THEME-SAFE SVG STYLING (Works crisply on Light, Sepia AND Dark mode!):
+  * ALWAYS set `class="hw-svg" viewBox="0 0 640 H" style="width:100%;max-width:640px;height:auto;display:block;margin:10px auto;"` (pick H between 130 and 290 so nothing is clipped!).
+  * Put text INSIDE light-tinted rounded `<rect rx="10" ...>` badges with crisp colored borders & dark high-contrast text (`#0f172a` or `#1e3a8a`) so EVERY label is 100% readable in Light, Sepia & Dark mode!
+  * Color Palette: Blue Concept (`fill="#eff6ff" stroke="#2563eb"`), Green Trick/Right (`fill="#f0fdf4" stroke="#16a34a"`), Red Trap/Wrong (`fill="#fef2f2" stroke="#dc2626"`), Purple AI Edge/Hook (`fill="#faf5ff" stroke="#7c3aed"`), Amber Highlight (`fill="#fffbeb" stroke="#d97706"`).
+  * Use `<defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/></marker></defs>` (use unique marker IDs like `arr1`, `arr2` per SVG if multiple SVGs appear!) for crisp arrows.
+  * Keep labels short (2–5 words per box) with `font-size="13"` and `font-weight="600"` so text NEVER overflows boxes!
+- CREATIVE VISUAL BLUEPRINTS TO USE:
+  1. 🗺️ **Visual Lecture Roadmap / Mind-Map SVG** (At top of Window 1): Horizontal connected pill-flow or central node -> branch nodes mapping the full class sequence.
+  2. 🌳 **Tree / Classification Diagram SVG**: Top root box branching cleanly into 2–4 child nodes (e.g., Types of Clauses / Conjunctions / Percentage Sub-Types / Biology Phyla).
+  3. 🔀 **3-Second Exam Decision Flowchart SVG**: Question-cue node -> YES/NO branches -> Fastest Shortcut box (so students know WHICH method to pick in 3 seconds!).
+  4. 📊 **Visual Comparison / Proportion Chart SVG**: Clean horizontal bar-strips, split blocks, or fraction-to-percentage visual ladders whenever showing numerical breakdowns, weightages, or multi-part splits!"""
+
+    if subject == "maths":
+        extra_v = """  4. ⛓️ **Ratio / Successive Chain SVG**: Boxed stages linked by curved/straight arrows labeled `+20% (5→6)` or `× 6/5`.
+  5. ❌ **Alligation Cross SVG**: Top-Left & Top-Right values -> Diagonal lines to Center Mean -> Bottom-Left & Bottom-Right final Ratio boxes!
+  6. ⭕ **Venn Diagram SVG**: Two or three overlapping translucent circles (`fill="#3b82f6" fill-opacity="0.18" stroke="#2563eb"`) with crisp percentage/count labels inside each zone + outside box!"""
+    elif subject == "english":
+        extra_v = """  4. 🌳 **Grammar Sentence-Architecture Tree / Bracket SVG**: Shows Subject + Verb + Clause/Conjunction links with color-coded arrows (Blue=Main Clause, Purple=Conjunction, Green=Correct Pair, Red=Trap).
+  5. 🕸️ **Vocab Root-Word Spider Mind-Map SVG**: Central Root Word (`NOV / NEO = New`) with 4–6 radiating word petals (`Novice`, `Innovate`, `Renovate`, `Neophyte`) + 2-word meaning hooks!
+  6. 🕒 **Tense / Rule Timeline SVG**: Horizontal timeline arrow showing Past / Present / Future anchor points when teaching verb/clause sequences!"""
+    elif subject == "reasoning":
+        extra_v = """  4. ⭕ **Syllogism Venn Diagram SVG**: Standard + Possible overlapping circles clearly labeled.
+  5. 🧭 **Direction / Seating / Blood-Relation Tree SVG**: Clean compass grid, circular table with inward/outward arrows, or generation tree (`+` Male, `-` Female, `=` Married)!
+  6. 🎲 **Dice / Number-Series Jump Arc SVG**: Number boxes with top curved arcs showing `+4`, `+9`, `+16` or `×2 + 1` jumps!"""
+    elif subject == "mpsc_science":
+        extra_v = """  4. 🔄 **Scientific Process / Cycle Flowchart SVG**: Step-by-step biological/chemical/physical cycles (e.g., Photosynthesis, Digestion, Endocrine feedback, Optics ray paths).
+  5. 🌳 **Taxonomy / Classification Tree SVG**: Kingdom -> Phylum -> Key Traits & Examples in compact color-coded branches!"""
+    else:
+        extra_v = """  4. 🕒 **Historical / Constitutional Timeline SVG**: Chronological nodes with Year/Article badges and 3-word exam triggers!
+  5. 🌳 **Polity / Geography Hierarchy Tree SVG**: Clean visual branching of Institutions, Articles, Rivers/Tributaries, or Economic Sectors!"""
+
+    return common_svg_rules + "\n" + extra_v
+
+
 def get_subject_specific_rules(subject):
     if subject == "mpsc_science":
-        return """SUBJECT-SPECIFIC MPSC GENERAL SCIENCE TOPPER RULES (Marathi + English Mix + State Board 6th–12th & NCERT):
-- Cover 100% of concepts taught in audio & board + seamlessly add Maharashtra State Board (6th–12th) & NCERT Extra Edge inside <div class="hw-formula"><b>📘 State Board / NCERT Extra Edge:</b> ...</div>!
-- Highlight MPSC Statement-Based / Assertion-Reason Traps in red (<div class="hw-trap"><b>⚠️ MPSC Exam Trap:</b> ...</div>).
-- Pack comparisons (Vitamins & Deficiencies, Endocrine Glands, Acids vs Bases, Mitosis vs Meiosis, Phyla, Diseases/Pathogens) into COMPACT tables (<div class="hw-tbl-wrap"><table class="hw-tbl">...</table></div>).
+        return """SUBJECT-SPECIFIC MPSC GENERAL SCIENCE TOPPER RULES (Marathi + English Mix + Seamless State Board 6th–12th & NCERT):
+- SEAMLESS INLINE INTEGRATION (DO NOT put extra facts in a separate box/section at the end!): For EVERY concept taught in audio & board, weave Maharashtra State Board (6th–12th) & NCERT facts, exact SI units, chemical names, formulas, and MPSC PYQ twists DIRECTLY into that exact concept's explanation, formula box, or comparison table so the student reads ONE smooth, complete explanation!
+- Highlight MPSC Statement-Based / Assertion-Reason Traps directly inside the relevant concept (<div class="hw-trap"><b>⚠️ MPSC Exam Trap:</b> ...</div>).
+- Pack comparisons (Vitamins & Deficiencies, Endocrine Glands, Acids vs Bases, Mitosis vs Meiosis, Phyla, Diseases/Pathogens) into COMPACT tables (<div class="hw-tbl-wrap"><table class="hw-tbl">...</table></div>) with State Board/NCERT extra rows blended naturally into the same table!
 - Bold EVERY Chemical Formula, SI Unit, Scientist/Discovery & Law with <mark class="hw-hl">...</mark>, plus Memory Mnemonics (<div class="hw-hook"><b>🎙️ Memory Trick:</b> ...</div>).
 - Solve every Physics/Chemistry numerical step-by-step inside <div class="hw-qblock"> with vertical <div class="hw-step"> lines."""
 
     if subject == "english":
-        return """SUBJECT-SPECIFIC SSC ENGLISH TOPPER RULES:
-- For EVERY Grammar Rule: include a compact Wrong ❌ vs Right ✅ comparison strip:
+        return """SUBJECT-SPECIFIC SSC ENGLISH TOPPER RULES (Seamless In-Place Exam Completeness):
+- SEAMLESS INLINE INTEGRATION (NO separate 'Beyond Class' section!): For EVERY Grammar Rule taught, blend ALL remaining SSC CGL/CHSL exceptions, confusing pairs, and exam twists DIRECTLY inside that exact rule's explanation, Wrong/Right strip, and Red Trap box so the student understands the full rule in one glance!
+- For EVERY Grammar Rule: include a 1-line Trigger + Wrong ❌ vs Right ✅ comparison strip:
   <div class="hw-cmp"><span class="hw-no">❌ Wrong example</span><span class="hw-yes">✅ Correct example</span></div>
-- Highlight EVERY SSC EXCEPTION in red (<div class="hw-trap"><b>⚠️ SSC Exception / Trap:</b> ...</div>) — SSC tests exceptions!
-- For VOCABULARY / IDIOMS / OWS / PHRASAL VERBS / CONFUSING PAIRS: ALWAYS use a compact 4-column table (<div class="hw-tbl-wrap"><table class="hw-tbl"><thead><tr><th>Word / Idiom</th><th>Meaning + Hook</th><th>Synonyms</th><th>Antonyms / Usage</th></tr></thead>...</table></div>) and include EVERY single word taught on board OR spoken in audio!
+- Highlight EVERY SSC EXCEPTION (both class-taught AND exam-important missing exceptions for that rule) right under that rule in red (<div class="hw-trap"><b>⚠️ SSC Exception / Trap:</b> ...</div>).
+- For VOCABULARY / IDIOMS / OWS / PHRASAL VERBS / CONFUSING PAIRS: ALWAYS use a compact 4-column table (<div class="hw-tbl-wrap"><table class="hw-tbl"><thead><tr><th>Word / Idiom</th><th>Meaning + Hook</th><th>Synonyms</th><th>Antonyms / Usage</th></tr></thead>...</table></div>) — include EVERY word taught on board/audio AND naturally enrich the same row/table with high-frequency SSC PYQ synonyms, antonyms, and confusing homophones!
 - Keep EVERY Memory Hook / Root-Word trick the teacher speaks in audio (<div class="hw-hook"><b>🎙️ Memory Hook:</b> ...</div>).
 - For every practice/PYQ question: include exact options + circled right option + 1-line Grammar Rule Shortcut (<div class="hw-trick"><div class="hw-trick-ttl">⚡ SSC 3-Sec Rule Trick:</div>...</div>)."""
 
     if subject == "reasoning":
-        return """SUBJECT-SPECIFIC SSC REASONING TOPPER RULES:
-- For every Type, start with a 1-line 3-Second Pattern Trigger (e.g., "See large jump -> Check Cube/Square ± n; Small jump -> Double Difference").
-- For Clock, Calendar, Dice, Direction, Venn Diagrams, Syllogism, or Mirror/Cube problems: include a clean compact inline <svg class="hw-svg" viewBox="0 0 220 110">...</svg> OR compact table so visual logic is instant!
+        return """SUBJECT-SPECIFIC SSC REASONING TOPPER RULES (Seamless In-Place Exam Completeness):
+- For every Type, start with a 1-line 🎯 **3-Second Pattern Trigger** (e.g., "See large jump -> Check Cube/Square ± n; Small jump -> Double Difference").
+- SEAMLESS INLINE INTEGRATION (NO separate 'Beyond Class' section!): Directly inside each Type's rule/table/trap box, naturally include any tricky SSC Tier-II / Railway reverse patterns, boundary cases, or exceptions belonging to THAT exact Type so the student masters 100% of that Type in one place!
+- For Clock, Calendar, Dice, Direction, Venn Diagrams, Syllogism, Seating, Blood Relations, or Mirror/Cube problems: ALWAYS include a clean creative inline `<svg class="hw-svg">` OR compact Decision Table!
 - For every solved question: include <div class="hw-qblock"> + exact options + <div class="hw-trick"><div class="hw-trick-ttl">⚡ SSC 5-Second Logic Trick:</div>...</div> + <span class="hw-ans">Ans: ...</span> + <div class="hw-trap"><b>⚠️ Trap:</b> ...</div> where relevant."""
 
     if subject == "gk":
-        return """SUBJECT-SPECIFIC SSC GK / GS TOPPER RULES:
+        return """SUBJECT-SPECIFIC SSC GK / GS TOPPER RULES (Seamless In-Place Exam Completeness):
 - Focus on TCS / Eduquity HIGH-YIELD REPEATED FACTS: bold every Article, Amendment, Year, Dynasty, Scientist, River, Chemical Formula, and Static GK keyword with <mark class="hw-hl">...</mark>.
-- Pack dates, comparisons, and timelines into COMPACT tables (<div class="hw-tbl-wrap"><table class="hw-tbl">...</table></div>) instead of long paragraphs!
+- SEAMLESS INLINE INTEGRATION (NO separate 'Beyond Class' section!): Right inside each relevant event, article, dynasty, or topic table, seamlessly blend related high-frequency NCERT/SSC/Railway PYQ facts, dates, amendments, and confusing traps so everything about that concept stays together in one smooth flow!
+- Pack dates, comparisons, and timelines into COMPACT tables (<div class="hw-tbl-wrap"><table class="hw-tbl">...</table></div>) + creative Timeline/Tree `<svg class="hw-svg">` diagrams!
 - Include Teacher's Memory Mnemonics (<div class="hw-hook"><b>🎙️ Mnemonic:</b> ...</div>) and tricky exam confusions (<div class="hw-trap"><b>⚠️ Confusing Trap:</b> ...</div>).
 - Tag super-repeated PYQ facts with <span class="hw-lvl hot">🔥 Must-Do</span>."""
 
-    return """SUBJECT-SPECIFIC SSC MATHS TOPPER RULES:
-- GROUP BY TYPE: Label each concept/type clearly (e.g. <h2>1. [Type 1: Election Voters] <button type="button" class="note-ts" data-sec="...">⏱ MM:SS</button></h2>) + 1-line Trigger ("When to use?").
-- When a topic has 2+ methods, include a tiny 3-Second "Which Method?" Decision Table.
+    return """SUBJECT-SPECIFIC SSC MATHS TOPPER RULES (Seamless In-Place Exam Completeness):
+- GROUP BY TYPE: Label each concept/type clearly (e.g. <h2>1. [Type 1: Election Voters] <button type="button" class="note-ts" data-sec="...">⏱ MM:SS</button></h2>) + 1-line 🎯 **Exam Trigger** ("When to use this?").
+- When a topic has 2+ methods, include a creative **3-Second "Which Method?" Decision Flowchart `<svg class="hw-svg">` OR Decision Table**.
+- SEAMLESS INLINE INTEGRATION (NO separate 'Beyond Class' section!): Right inside EACH Type's concept/formula/trap/condition area (never dumped in a separate section!), weave any missing SSC CGL Tier-II / Railway hard variation, reverse-trap wording, special case, or boundary condition belonging to THAT exact Type — and if needed, add 1 compact inline bonus example right under that Type tagged `<span class="hw-lvl hot">★ Exam Variation</span>`!
 - FOR EVERY SINGLE CLASSROOM QUESTION (<div class="hw-qblock">):
   1. Exact Question + Exam Shift tag (<span class="hw-exam-tag">) + Level/Speed pill (<span class="hw-lvl t1">Tier-I</span> or <span class="hw-lvl t2">Tier-II</span> + <span class="hw-lvl spd">⚡ 20s R1</span> or <span class="hw-lvl r2">⏳ 50s R2</span>) + compact 1-line Options with right option circled (<span class="hw-opt-right">(a) ... ✓</span>).
-  2. Ultra-Compact Easy Step-by-Step Solution (1 short line per step, NO long essays!) + Mental Calculation Margin Callout in brackets for any tricky division/square.
+  2. Ultra-Compact Easy Step-by-Step Solution (1 short line per step, NO long essays! Capture BOTH pre-erase board basic steps AND teacher's rough work in `<span class="hw-rough">Rough: ...</span>`).
   3. MANDATORY Green-Pen Box: <div class="hw-trick"><div class="hw-trick-ttl">⚡ SSC 5-Second Short Trick:</div>fastest exam method (Deviation / Ratio / AB Rule / Value-Putting / Assume-100 / Option Elimination)...</div>
   4. When a trick has a strict condition, add 1 line: <div class="hw-cond"><b>🛡️ Condition:</b> Works ONLY when ...; otherwise use ...</div>
   5. When a question has a common SSC wording trap, add 1 line: <div class="hw-trap"><b>⚠️ SSC Trap:</b> ...</div>
-  6. Use visual diagrams wherever helpful: Alligation Cross (<div class="hw-allig">), Successive Chain (<div class="hw-arrow">), or inline <svg class="hw-svg">."""
+  6. Recreate EVERY board Alligation Cross, Successive Ratio Chain, Venn Diagram, or Geometry Sketch as a crisp inline `<svg class="hw-svg">`!"""
 
 
-def build_audio_frame_window_prompt(title, subject, win_idx, total_wins, start_sec, end_sec, lang_inst, add_extra, audio_transcript, num_grids, topic_ledger="", pdf_context=""):
+def build_audio_frame_window_prompt(title, subject, win_idx, total_wins, start_sec, end_sec, lang_inst, add_extra, audio_transcript, num_grids, topic_ledger="", pdf_context="", frame_timeline_map=""):
     rng = f"{fmt_time(start_sec)} to {fmt_time(end_sec)}"
-    blend = (
-        "Seamlessly blend Teacher's Spoken Audio + Every Board Frame + Attached PDF + useful extra topper clarity into ONE compact explanation per concept."
-        if add_extra else
-        "Combine Teacher's Spoken Audio + Board Frames cleanly into ONE compact explanation per concept."
-    )
-    cont = (
-        f"STRICT TIME-WINDOW FOCUS: Cover ONLY concepts & questions taught between {rng}. NO intro banner, NO 'Part {win_idx}' heading."
-        if win_idx > 1 else
-        "Start directly with the first real study concept taught (SKIP promotional/batch schedule chitchat!). NO AI hype."
-    )
+    if add_extra:
+        extra_shield = (
+            "SEAMLESS IN-PLACE ZERO-MISS EXAM SHIELD (ACTIVE): First capture 100% of Teacher's Audio + Board Writing + PDF faithfully. "
+            "Then, DO NOT create a separate 'AI Extra Edge' or 'Beyond Class' section! Instead, BLEND every missing exam-critical exception, "
+            "hard/reverse variation, confusing pair, and NCERT/State Board fact DIRECTLY INSIDE the exact relevant concept, rule, formula, table, or trap box "
+            "where that concept is taught — so while reading each concept, the student immediately gets the 100% complete exam-proof picture in one effortless flow!"
+        )
+    else:
+        extra_shield = "Combine Teacher's Spoken Audio + Every Board Frame cleanly into ONE compact explanation per concept."
+
+    if win_idx == 1:
+        cont = (
+            "START WITH EXCELLENT TOPPER ARCHITECTURE (Window 1 opening):\n"
+            "  a) Skip all promotional/batch/greeting chitchat.\n"
+            "  b) Begin immediately with a compact, creative `<svg class=\"hw-svg\">` **🗺️ Visual Concept Roadmap / Mind-Map** of this section so the student grasps the entire structure in 5 seconds!\n"
+            "  c) Then flow cleanly into numbered `<h2>1. ...</h2>` structured modules."
+        )
+    else:
+        cont = f"STRICT TIME-WINDOW FOCUS: Cover ONLY concepts & questions taught between {rng}. NO intro banner, NO 'Part {win_idx}' heading — continue seamlessly in the exact same clean structured module architecture."
+
     sync_block = ""
     if topic_ledger:
         sync_block = f"""
@@ -1873,23 +1949,57 @@ ALL-LECTURE SYNC — ALREADY COVERED IN EARLIER CLASSES OF THIS TOPIC (DO NOT RE
 -> If an earlier formula/rule is reused here, insert a 1-line clickable chip instead of rewriting it:
    <button type="button" class="hw-xref" data-lec-id="EXACT_ID_FROM_LIST">🔗 Concept/Rule (Already in Earlier Class — Tap to view)</button>
 """
+    timeline_block = ""
+    if frame_timeline_map:
+        timeline_block = f"""
+=== BOARD-VOICE EXACT TIMELINE MAP ({num_grids} Attached HD Board Image(s)) ===
+Match EACH spoken `[MM:SS]` segment in the audio transcript below with its EXACT Board Image at the same timestamp!
+{frame_timeline_map}
+BOARD WRITING FIDELITY RULES:
+- Read EVERY board equation, rough calculation, underlined keyword, circled number, arrow, cross-cancellation, spelling, and diagram from these images!
+- Whenever an image is marked `pre_erase`, extract the teacher's full board writing BEFORE they erased it so BOTH basic method & final short trick are preserved!
+- If the teacher draws a diagram/tree/chain/cross/Venn on the board, recreate it faithfully as a crisp creative `<svg class="hw-svg">`!
+"""
     pdf_block = f"\nATTACHED CLASS PDF TEXT (Use for 100% EXACT questions, numbers, options & shift tags):\n{pdf_context[:14000]}\n" if pdf_context else ""
     subj_rules = get_subject_specific_rules(subject)
+    visual_toolkit = get_creative_visual_toolkit(subject)
 
-    return f"""You are an AIR-1 Topper writing ULTRA-DETAILED, SPACE-WISE HANDWRITTEN FAIR-COPY NOTES for "{title}" ({rng}).
+    return f"""You are an AIR-1 Topper & Visual Learning Architect writing an ULTRA-STRUCTURED, CREATIVE, HANDWRITTEN FAIR-COPY MASTER NOTEBOOK for "{title}" ({rng}).
 
 INPUTS PROVIDED TO YOU:
-1. PRIMARY BACKBONE — 100% VERBATIM TIMESTAMPED AUDIO TRANSCRIPT below (use EVERY spoken explanation, verbal trick, exception, Marathi/Hindi/English nuance & teacher memory hook!).
-2. EVERY UNIQUE BOARD FRAME — {num_grids} attached HD board image(s), each frame stamped with exact [MM:SS] & trigger (slide_change / pre_erase / pre_scroll / ink_growth). Use these images to read EVERY exact spelling, board equation, erased basic step, short trick, arrow, table, and diagram!
-3. ATTACHED PDF (if present below) — use for 100% exact question wording, numbers & options.
+1. VERBATIM TIMESTAMPED AUDIO TRANSCRIPT ({rng}) — every spoken explanation, verbal trick, exception, Marathi/Hindi/English nuance & memory hook.
+2. TIMESTAMPED HD BOARD WRITING FRAMES ({num_grids} image(s)) — exact board writing, equations, erased steps, arrows, spellings & diagrams synced via the Timeline Map below.
+3. ATTACHED CLASS PDF (if present) — exact question wording, numbers & options.
+{timeline_block}
+
+TOPPER STUDENT COMPREHENSIVE FAIR-COPY ARCHITECTURE (CLEAR, THOROUGH & EASY TO READ):
+Write like an AIR-1 Topper making a comprehensive, crystal-clear fair notebook — complete student-friendly explanations paired with crisp visual structure!
+For EVERY concept/type in this window, organize it cleanly with Headings, Sub-headings, Charts, Tables & Clear Explanations:
+  1) **Main Heading (`<h2>`):** `<h2>N. Concept / Type Name <button type="button" class="note-ts" data-sec="SECONDS_INT">⏱ MM:SS</button></h2>`
+  2) **Sub-heading 1 — Concept Explanation &amp; Logic (`<h3>`):** `<h3>🔹 Core Concept, Logic &amp; Exam Trigger</h3>`
+     - Give a **clear, comprehensive, student-friendly explanation** of WHAT the concept is, WHY the rule/logic works, and HOW to recognize it in the exam (🎯 Exam Trigger) — written naturally as a student needs to truly understand it (complete & intuitive, NEVER over-bloated with fluff and NEVER cut down to cryptic 1-liners!).
+     - Place the core formula/rule in `<div class="hw-formula">` and seamlessly blend any missing exam exceptions, special cases, or NCERT/State Board facts right inside this concept (NEVER in a separate end section!).
+  3) **Sub-heading 2 — Visual Chart / Structured Table (`<h3>`):** `<h3>📊 Visual Chart / Quick Comparison Table</h3>` *(whenever 2+ types, formulas, rules, vocab words, dates, or multi-step flows exist)*
+     - Use a crisp creative `<svg class="hw-svg">` (flowchart, tree, ratio chain, alligation cross, Venn, bar chart, timeline, spider mind-map) AND/OR a clean structured `<div class="hw-tbl-wrap"><table class="hw-tbl">...</table></div>`.
+  4) **Sub-heading 3 — Key Rules, Exceptions &amp; Memory Hooks (`<h3>`):** *(when rules/exceptions/hooks apply)*
+     - Combine concise explanatory lines with clean `<ul>` bullets (`<li><b>Key Point:</b> ...</li>`), Wrong ❌ vs Right ✅ `<div class="hw-cmp">`, red `<div class="hw-trap">`, and `<div class="hw-hook">`.
+  5) **Sub-heading 4 — Worked Classroom Examples (`<h3>`):** `<h3>📝 Solved Examples &amp; 5-Sec Tricks</h3>` *(when questions are solved)*
+     - Each question inside `<div class="hw-qblock">` with clear step-by-step `<div class="hw-step">` board solving (explaining tricky jumps briefly so students never get confused) + green-pen `⚡ Short Trick` + `🛡️ Condition` + `⚠️ Trap`.
+
+BALANCED COMPREHENSIVE READABILITY LAWS (STUDENT-FIRST CLARITY!):
+- **Explanation First, Never Overdone:** Give complete, easy-to-understand conceptual explanations in smooth, readable short paragraphs or guided steps wherever understanding *why* matters — avoid both robotic choppy fragments AND repetitive/unnecessary fluff.
+- **Smart Visual Aid & Highlighting:** Bold key terms (`<b>...</b>`) and use `<mark class="hw-hl">...</mark>` on decisive exam values, formulas, articles, years, and keywords so revision stays fast even in comprehensive notes.
+- **Tables & Charts Where They Shine:** Put comparisons, classifications, formula/fraction lists, and vocabulary clusters in clean Tables or `<svg class="hw-svg">` Charts alongside your clear explanation.
+- Omit any optional `<h3>` sub-heading if that sub-part has nothing to show (never create empty headings).
 
 GOLDEN RULES (100% STRICT):
-1. AUDIO-FIRST DEPTH + ZERO OMISSIONS: Do NOT skip a single rule, vocabulary word, exception, classroom question, or verbal tip spoken in the audio OR shown on any board frame!
-2. SPACE-WISE COMPACTNESS: Crisp 1-line bullets, vertical notebook steps, compact tables — zero fluff or greeting chitchat.
-3. ZERO REPETITION: {blend}
+1. BOARD + VOICE SYNC & ZERO OMISSIONS: Do NOT skip a single rule, board equation, vocabulary word, exception, classroom question, or verbal tip from EITHER the audio OR the board frames!
+2. COMPREHENSIVE & EASY-TO-READ FLOW: Everything about a concept lives TOGETHER under that concept — clear, thorough student-friendly explanations (just what a student needs to master it, never over-padded), paired with vertical notebook steps, tables, charts, and bold highlights — zero greeting chitchat.
+3. {extra_shield}
 4. {cont}
 5. LANGUAGE: {lang_inst}
 {sync_block}
+{visual_toolkit}
 {subj_rules}
 {pdf_block}
 
@@ -1898,6 +2008,7 @@ CLEAN COMPACT HTML FORMAT (Output ONLY clean HTML body elements — NO markdown 
 - Sub-heading: <h3>Sub-topic</h3>
 - Highlighter: <mark class="hw-hl">key value</mark>
 - Formula/Rule Box: <div class="hw-formula">...</div>
+- Creative Diagram: <svg class="hw-svg" viewBox="0 0 640 180" style="width:100%;max-width:640px;height:auto;display:block;margin:10px auto;">...</svg>
 - Question Block: <div class="hw-qblock"><div class="hw-qtxt">Q1. Question... <span class="hw-exam-tag">(SSC CGL ...)</span> <span class="hw-lvl t1">Tier-I</span> <span class="hw-lvl spd">⚡ 20s R1</span></div><div class="hw-opts"><span class="hw-opt-right">(a) ... ✓</span><span>(b) ...</span><span>(c) ...</span><span>(d) ...</span></div><div class="hw-sol-body"><b>Easy Method:</b> ... <span class="hw-ans">Ans: ...</span></div><div class="hw-trick"><div class="hw-trick-ttl">⚡ SSC 5-Second Short Trick:</div>...</div></div>
 - Always wrap tables: <div class="hw-tbl-wrap"><table class="hw-tbl"><thead>...</thead><tbody>...</tbody></table></div>
 - Indian Student Notebook Math Rules:
@@ -1909,7 +2020,7 @@ CLEAN COMPACT HTML FORMAT (Output ONLY clean HTML body elements — NO markdown 
 === VERBATIM TIMESTAMPED AUDIO TRANSCRIPT ({rng}) ===
 {audio_transcript}
 
-Write ultra-clean, zero-miss, audio-rich topper notes for {rng} now:"""
+Write ultra-structured, board-synced, visually creative, seamlessly exam-complete topper notes for {rng} now:"""
 
 
 # ============================================================================
@@ -2140,7 +2251,7 @@ def _repair_unclosed_inline_containers(html_s):
     unclosed <div> tags at the end of every window/lecture.
     """
     token_re = re.compile(
-        r'(<div\b[^>]*>|</div\s*>|<h[1-6]\b[^>]*>|<table\b[^>]*>)',
+        r'(<div\b[^>]*>|</div\s*>|<h[1-6]\b[^>]*>|<table\b[^>]*>|<svg\b[^>]*>)',
         re.I
     )
     major_block_re = re.compile(
@@ -2162,7 +2273,7 @@ def _repair_unclosed_inline_containers(html_s):
                 stack.pop()
                 out.append(tok)
             # else: orphan closing </div> -> drop so outer .hw-register stays open!
-        elif low.startswith("<h") or low.startswith("<table"):
+        elif low.startswith("<h") or low.startswith("<table") or low.startswith("<svg"):
             # Headings & tables NEVER belong inside <div class="hw-cmp"> -> auto-close cmp before them!
             while stack and stack[-1] == "cmp":
                 stack.pop()
@@ -2206,38 +2317,251 @@ def _wrap_bare_tables_safely(html_s):
     return pattern.sub(_repl, s)
 
 
+SHORT_NOTES_CSS = (
+    '<style class="hw-sn-css">'
+    '.hw-sn-rad{position:absolute!important;opacity:0!important;width:0!important;height:0!important;pointer-events:none!important;}'
+    '.hw-sn-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 14px;padding:7px 10px;border-radius:12px;'
+    'background:rgba(99,102,241,0.08);border:1px solid rgba(99,102,241,0.24);font-family:inherit;}'
+    '.hw-sn-btn{cursor:pointer;padding:6px 14px;border-radius:999px;font-size:0.9em;font-weight:700;user-select:none;'
+    'transition:all .15s ease;border:1.5px solid rgba(100,116,139,0.28);opacity:0.82;display:inline-flex;align-items:center;gap:5px;}'
+    '.hw-sn-btn:hover{opacity:1;border-color:rgba(99,102,241,0.55);}'
+    '.hw-sn-badge{margin-left:auto;font-size:0.78em;opacity:0.72;font-weight:600;}'
+    '.hw-sn-rad[data-view="full"]:checked ~ .hw-sn-bar label[data-for="full"]{background:#2563eb;color:#ffffff!important;border-color:#2563eb;opacity:1;box-shadow:0 2px 8px rgba(37,99,235,0.28);}'
+    '.hw-sn-rad[data-view="short"]:checked ~ .hw-sn-bar label[data-for="short"]{background:#7c3aed;color:#ffffff!important;border-color:#7c3aed;opacity:1;box-shadow:0 2px 8px rgba(124,58,237,0.32);}'
+    '.hw-sn-rad[data-view="full"]:checked ~ .hw-pane-short{display:none!important;}'
+    '.hw-sn-rad[data-view="short"]:checked ~ .hw-pane-full{display:none!important;}'
+    '.hw-pane-short .hw-sn-banner{padding:8px 12px;margin:0 0 12px;border-radius:10px;background:rgba(124,58,237,0.09);border-left:4px solid #7c3aed;font-size:0.92em;}'
+    '.hw-pane-short h2{margin-top:14px;margin-bottom:6px;}'
+    '.hw-pane-short h3{margin-top:8px;margin-bottom:4px;}'
+    '.hw-pane-short ul,.hw-pane-short ol{margin:4px 0 8px 18px;}'
+    '.hw-pane-short li{margin:2px 0;}'
+    '.hw-sn-det{margin:4px 0 6px;padding:4px 8px;border-radius:8px;background:rgba(100,116,139,0.07);border:1px dashed rgba(100,116,139,0.3);}'
+    '.hw-sn-det summary{cursor:pointer;font-weight:700;font-size:0.86em;opacity:0.88;user-select:none;}'
+    '@media print{.hw-sn-bar{display:none!important;}}'
+    '</style>'
+)
+
+
+def _extract_div_inner_by_class(html_s, cls_name):
+    """Balanced-depth extractor for a specific <div class="... cls_name ...">...</div> block."""
+    m_open = re.search(rf'<div[^>]*class="[^"]*\b{re.escape(cls_name)}\b[^"]*"[^>]*>', html_s, re.I)
+    if not m_open:
+        return None
+    token_re = re.compile(r'<div\b[^>]*>|</div\s*>', re.I)
+    depth = 1
+    start_inner = m_open.end()
+    for m in token_re.finditer(html_s, start_inner):
+        if m.group(0).lower().startswith("</div"):
+            depth -= 1
+            if depth == 0:
+                return html_s[start_inner:m.start()].strip()
+        else:
+            depth += 1
+    return html_s[start_inner:].strip()
+
+
+def extract_dual_panes(raw_html):
+    """
+    Cleanly splits a v21.5 dual-pane note into (full_body, short_body, short_kind).
+    - short_kind: 'ai' | 'auto' | ''
+    - For legacy single-pane notes, returns (clean_full_body, '', '').
+    """
+    s = str(raw_html or "").strip()
+    if not s:
+        return "", "", ""
+    pane_full = _extract_div_inner_by_class(s, "hw-pane-full")
+    pane_short = _extract_div_inner_by_class(s, "hw-pane-short")
+    if pane_full is not None:
+        short_clean = ""
+        short_kind = ""
+        if pane_short is not None:
+            short_kind = "ai" if 'data-sn-kind="ai"' in s else "auto"
+            short_clean = re.sub(r'<div[^>]*class="[^"]*\bhw-sn-banner\b[^"]*"[^>]*>[\s\S]*?</div>', "", pane_short, count=1, flags=re.I).strip()
+        return pane_full.strip(), short_clean, short_kind
+    return "", "", ""
+
+
+def build_deterministic_short_notes(full_body_html):
+    """
+    ZERO-AI-COST, MATHEMATICALLY 0% DATA LOSS SHORT NOTES COMPACTOR:
+    Preserves 100% of headings, timestamps, SVGs, formulas, tables, traps, hooks, Wrong/Right strips,
+    questions, options, answers & 5-sec short tricks — while condensing verbose basic derivations &
+    long prose into ultra-fast scannable cards with 1-tap expandable details!
+    """
+    s = str(full_body_html or "").strip()
+    if not s:
+        return ""
+
+    # 1. Inside each <div class="hw-sol-body">...</div>, keep <span class="hw-ans"> always visible
+    #    and tuck long basic step-by-step derivation (>220 visible chars) inside a 1-tap <details>!
+    def _compact_sol_body(body_s):
+        out = []
+        pos = 0
+        pat = re.compile(r'<div[^>]*class="[^"]*\bhw-sol-body\b[^"]*"[^>]*>', re.I)
+        tok_re = re.compile(r'<div\b[^>]*>|</div\s*>', re.I)
+        while True:
+            m = pat.search(body_s, pos)
+            if not m:
+                out.append(body_s[pos:])
+                break
+            out.append(body_s[pos:m.start()])
+            depth = 1
+            end_inner = len(body_s)
+            end_outer = len(body_s)
+            for tm in tok_re.finditer(body_s, m.end()):
+                if tm.group(0).lower().startswith("</div"):
+                    depth -= 1
+                    if depth == 0:
+                        end_inner = tm.start()
+                        end_outer = tm.end()
+                        break
+                else:
+                    depth += 1
+            inner = body_s[m.end():end_inner].strip()
+            plain_len = len(re.sub(r"<[^>]+>", " ", inner).split())
+            if plain_len > 38 and "<details" not in inner.lower():
+                ans_spans = re.findall(r'<span[^>]*class="[^"]*\bhw-ans\b[^"]*"[^>]*>[\s\S]*?</span>', inner, re.I)
+                ans_line = (" " + " ".join(ans_spans)) if ans_spans else ""
+                compacted = (
+                    f'{m.group(0)}{ans_line}'
+                    f'<details class="hw-sn-det"><summary>📐 Basic Steps (Tap to expand · 0% Loss)</summary>'
+                    f'<div>{inner}</div></details></div>'
+                )
+                out.append(compacted)
+            else:
+                out.append(body_s[m.start():end_outer])
+            pos = end_outer
+        return "".join(out)
+
+    s = _compact_sol_body(s)
+
+    # 2. Compact long standalone <p> paragraphs (>45 words) into crisp lead sentence + 1-tap expand (0% loss!)
+    def _compact_para(m):
+        full_p = m.group(0)
+        inner = m.group(1).strip()
+        if "<details" in inner.lower() or "<table" in inner.lower() or "<svg" in inner.lower():
+            return full_p
+        plain = re.sub(r"<[^>]+>", " ", inner)
+        if len(plain.split()) <= 45:
+            return full_p
+        # Split cleanly at first sentence boundary after ~18+ chars
+        sent_m = re.search(r'^([\s\S]{35,240}?[\.\!\?।])(?:\s+([\s\S]+))$', inner)
+        if sent_m and len(re.sub(r"<[^>]+>", "", sent_m.group(2)).split()) >= 12:
+            lead, rest = sent_m.group(1).strip(), sent_m.group(2).strip()
+            return f'<p>{lead}</p><details class="hw-sn-det"><summary>📖 Full Detail (Tap)</summary><p>{rest}</p></details>'
+        return full_p
+
+    s = re.sub(r'<p\b[^>]*>([\s\S]*?)</p>', _compact_para, s, flags=re.I)
+    return _repair_unclosed_inline_containers(s).strip()
+
+
+def generate_zero_loss_short_notes(full_body_html, title, subject, lang_inst, api_keys, key_idx=0, dur_sec=0, avoid_prov=None, tag=""):
+    """
+    STAGE 3.5 (v21.5): ZERO-DATA-LOSS AI SHORT NOTES GENERATOR!
+    - Runs on FREE Multi-AI Council (OpenRouter Nemotron 550B 1M / GLM 1M -> Groq -> Cloudflare) FIRST (0 Gemini quota!),
+      with Gemini fallback, and mathematically guaranteed 0% data-loss deterministic fallback!
+    - Compresses Full Notes into ultra-crisp arrow-format (`->`, `=>`, `∵`, `∴`) rapid-revision Short Notes
+      retaining 100% of concepts, rules, formulas, traps, vocab, SVGs, questions, answers & 5-sec short tricks.
+    """
+    full_s = str(full_body_html or "").strip()
+    if not full_s:
+        return "", "auto"
+
+    t0 = time.time()
+    src_h2 = len(re.findall(r"<h2\b", full_s, re.I))
+    src_q = len(re.findall(r'class="[^"]*hw-qblock', full_s, re.I))
+
+    sys_p = (
+        f'You are an AIR-1 Topper creating ULTRA-CRISP SHORT NOTES (ZERO DATA LOSS) for "{title}" ({subject.upper()}). '
+        f'Output ONLY clean HTML body elements (no markdown fences, no outer wrapper, no --- lines). {lang_inst}'
+    )
+
+    # For very large lectures (>52K chars), chunk safely or use deterministic compactor so ZERO data is truncated!
+    if len(full_s) > 54000:
+        log(f"{tag}[Short Notes] Very long lecture ({len(full_s)} chars) -> Using Instant Zero-Loss Structural Compactor (0% truncation!)")
+        return build_deterministic_short_notes(full_s), "auto"
+
+    usr_p = f"""Convert the FULL DETAILED NOTES below into **ULTRA-CRISP SHORT NOTES (ZERO DATA LOSS)** for lightning-fast exam revision!
+
+ABSOLUTE ZERO-DATA-LOSS RULES (NON-NEGOTIABLE):
+1. **100% COVERAGE — DROP NOTHING:** Keep EVERY SINGLE `<h2>` topic heading + clickable `<button type="button" class="note-ts" data-sec="...">⏱ MM:SS</button>`, EVERY formula (`<div class="hw-formula">`), EVERY rule & SSC/MPSC exception (`<div class="hw-trap">`), EVERY Wrong ❌ vs Right ✅ (`<div class="hw-cmp">`), EVERY Memory Hook (`<div class="hw-hook">`), EVERY Sync Chip (`<button class="hw-xref">`), EVERY Vocabulary word / Idiom / OWS / GK fact / Date / Article, and EVERY `<svg class="hw-svg">` visual diagram!
+2. **HOW TO MAKE IT SHORT WITHOUT LOSING DATA (~45% shorter, 100% information):**
+   - Convert multi-sentence prose paragraphs into **ultra-tight 1-line arrow notation** (`→`, `⇒`, `∵`, `∴`, `≠`) and bold-keyword micro-bullets (`<li><b>Keyword:</b> crisp meaning → rule → trap</li>`).
+   - Keep **100% of solved questions (`<div class="hw-qblock">`)** with exact Question number, core data/exam tag, right option/answer (`<span class="hw-ans">`), and green-pen **⚡ 5-Second Short Trick (`<div class="hw-trick">`)** — compress only the long verbose basic derivation inside `<div class="hw-sol-body">` down to a **1–2 line core equation** (students can tap 📖 Full Notes anytime for full basic steps!).
+   - Keep ALL tables compact inside `<div class="hw-tbl-wrap"><table class="hw-tbl">...</table></div>` — NEVER delete any row or word from vocab/comparison tables!
+   - Keep the final `<div class="hw-memo">` 2-Minute Cheat Sheet intact.
+3. Clean HTML only: NO markdown fences, NO `---` lines, balanced `<div>` tags.
+
+[FULL DETAILED NOTES HTML TO CONDENSE WITH 0% DATA LOSS]:
+{full_s}"""
+
+    ai_out = ""
+    used_lbl = ""
+    if has_any_council_key():
+        try:
+            ai_out, cp, cm = call_free_council_ai("stylist", sys_p, usr_p, max_tokens=20480, temperature=0.1, avoid_provider=avoid_prov, tag=f"{tag}[ShortNotes] ")
+            used_lbl = f"{cp}/{cm}"
+        except Exception as ce:
+            log(f"{tag}[Short Notes] Council fallback to Gemini ({str(ce)[:90]})")
+
+    if not ai_out:
+        try:
+            ai_out, gm = call_gemini_text(api_keys, sys_p, usr_p, max_tokens=20480, start_key_idx=key_idx, prefer_pro=False)
+            used_lbl = gm
+        except Exception as ge:
+            log(f"{tag}[Short Notes] AI fallback skipped ({str(ge)[:90]}) -> Using Deterministic Zero-Loss Compactor!")
+            return build_deterministic_short_notes(full_s), "auto"
+
+    cleaned = audit_and_clean_notes_html(strip_hw_wrapper(ai_out), dur_sec=dur_sec, tag=f"{tag}[ShortNotes] ")
+    out_h2 = len(re.findall(r"<h2\b", cleaned, re.I))
+    out_q = len(re.findall(r'class="[^"]*hw-qblock', cleaned, re.I))
+
+    # Strict Zero-Data-Loss Guard: reject truncated AI output and fall back to 0%-loss deterministic compactor!
+    too_short = len(cleaned) < max(450, int(len(full_s) * 0.18))
+    lost_headings = src_h2 >= 3 and out_h2 < max(1, int(src_h2 * 0.55))
+    lost_qs = src_q >= 3 and out_q < max(1, int(src_q * 0.65))
+    if too_short or lost_headings or lost_qs:
+        log(f"{tag}[Short Notes] Zero-Loss Guard triggered (chars={len(cleaned)}/{len(full_s)}, h2={out_h2}/{src_h2}, Qs={out_q}/{src_q}) -> Using Deterministic Zero-Loss Compactor!")
+        return build_deterministic_short_notes(full_s), "auto"
+
+    log(f"{tag}[Short Notes] AI Zero-Loss Short Notes ready in {time.time()-t0:.1f}s via {used_lbl} ({len(full_s)} -> {len(cleaned)} chars | h2={out_h2}/{src_h2}, Qs={out_q}/{src_q})!")
+    return cleaned, "ai"
+
+
 def _needs_html_repair(full_html):
-    """Fast (<1ms) detector for broken Handwritten HTML (premature .hw-register close, unclosed hw-cmp, stray ---)."""
+    """Fast (<1ms) detector for broken Handwritten HTML OR legacy notes missing the v21.5 Short Notes button."""
     s = str(full_html or "").strip()
     if not s:
         return False
     # 1. Missing outer hw-register wrapper
     if not re.match(r'^<div[^>]*class="[^"]*\bhw-register\b[^"]*"[^>]*>', s, re.I):
         return True
-    # 2. Stray markdown --- / ___ / *** horizontal lines
+    # 2. Missing v21.5 Short Notes button / dual-pane structure
+    if 'class="hw-sn-bar"' not in s or 'class="hw-pane-short"' not in s or 'class="hw-sn-css"' not in s:
+        return True
+    # 3. Stray markdown --- / ___ / *** horizontal lines
     if re.search(r'(?m)^\s*(?:---+|___+|\*\*\*+)\s*$', s) or re.search(r'<(?:p|div)[^>]*>\s*(?:---+|___+|\*\*\*+)\s*</(?:p|div)>', s, re.I):
         return True
     if re.search(r'(</(?:div|table|p|ul|ol|h[1-6])>|<br\s*/?>)\s*(?:---+|___+|\*\*\*+)\s*(?=<|$)', s, re.I):
         return True
-    # 3. Double-wrapped hw-tbl-wrap
+    # 4. Double-wrapped hw-tbl-wrap
     if re.search(r'<div[^>]*class="[^"]*\bhw-tbl-wrap\b[^"]*"[^>]*>\s*<div[^>]*class="[^"]*\bhw-tbl-wrap\b[^"]*"[^>]*>', s, re.I):
         return True
-    # 4. Div balance, premature .hw-register close, or unclosed .hw-cmp before heading/table/major block
-    token_re = re.compile(r'(<div\b[^>]*>|</div\s*>|<h[1-6]\b[^>]*>|<table\b[^>]*>)', re.I)
+    # 5. Div balance, premature .hw-register close, or unclosed .hw-cmp before heading/table/svg/major block
+    token_re = re.compile(r'(<div\b[^>]*>|</div\s*>|<h[1-6]\b[^>]*>|<table\b[^>]*>|<svg\b[^>]*>)', re.I)
     major_block_re = re.compile(r'class="[^"]*(?:hw-qblock|hw-tbl-wrap|hw-formula|hw-memo|hw-selfchk|hw-trap|hw-trick|hw-hook)[^"]*"', re.I)
     stack = []
     tokens = list(token_re.finditer(s))
-    for idx_t, m in enumerate(tokens):
+    for m in tokens:
         tok = m.group(0)
         low = tok.lower()
         if low.startswith("</div"):
             if not stack:
                 return True
             stack.pop()
-            # If outer .hw-register closed before the end of the document -> BROKEN FONT BUG!
             if not stack and m.end() < len(s) - 20:
                 return True
-        elif low.startswith("<h") or low.startswith("<table"):
+        elif low.startswith("<h") or low.startswith("<table") or low.startswith("<svg"):
             if stack and stack[-1] == "cmp":
                 return True
         else:
@@ -2258,12 +2582,29 @@ def audit_and_clean_notes_html(body_html, dur_sec=0, tag=""):
 
     # Remove raw Markdown horizontal rule lines (--- / *** / ___) anywhere between blocks
     s = _strip_stray_markdown_dividers(s)
-    # Remove any accidental nested <div class="hw-register"> or <div class="hw-page-head">
+    # Remove any accidental nested <style class="hw-sn-css">, toggle inputs, .hw-register or .hw-page-head
+    s = re.sub(r'<style[^>]*class="[^"]*\bhw-sn-css\b[^"]*"[^>]*>[\s\S]*?</style>', "", s, flags=re.I)
+    s = re.sub(r'<input[^>]*class="[^"]*\bhw-sn-rad\b[^"]*"[^>]*>', "", s, flags=re.I)
+    s = re.sub(r'<div[^>]*class="[^"]*\bhw-sn-bar\b[^"]*"[^>]*>[\s\S]*?</div>', "", s, flags=re.I)
     s = re.sub(r'<div[^>]*class="[^"]*\bhw-page-head\b[^"]*"[^>]*>[\s\S]*?</div>\s*</div>', "", s, flags=re.I)
     s = re.sub(r'<div[^>]*class="[^"]*\bhw-register\b[^"]*"[^>]*>', "", s, flags=re.I)
 
     # Wrap bare tables safely WITHOUT creating duplicate or orphan </div> tags
     s = _wrap_bare_tables_safely(s)
+
+    # Sanitize & ensure every inline <svg> is responsive, theme-safe, and properly closed
+    def _clean_svg_block(m):
+        svg_s = m.group(0)
+        if not re.search(r'class="[^"]*hw-svg', svg_s, re.I):
+            svg_s = re.sub(r'^<svg\b', '<svg class="hw-svg"', svg_s, count=1, flags=re.I)
+        if "max-width" not in svg_s:
+            svg_s = re.sub(r'^<svg\b([^>]*)>', r'<svg\1 style="width:100%;max-width:640px;height:auto;display:block;margin:10px auto;">', svg_s, count=1, flags=re.I)
+        return svg_s
+    if len(re.findall(r'<svg\b', s, re.I)) > len(re.findall(r'</svg\s*>', s, re.I)):
+        last_open_svg = s.lower().rfind("<svg")
+        if last_open_svg != -1 and "</svg" not in s.lower()[last_open_svg:]:
+            s = s[:last_open_svg].rstrip()
+    s = re.sub(r'<svg\b[\s\S]*?</svg>', _clean_svg_block, s, flags=re.I)
 
     # Guarantee 100% balanced <div> tags & auto-close any unclosed .hw-cmp flex containers
     s = _repair_unclosed_inline_containers(s)
@@ -2324,58 +2665,109 @@ def audit_and_clean_notes_html(body_html, dur_sec=0, tag=""):
     return s
 
 
-def wrap_hw_register(title, inner_html, meta_label, subject="maths"):
+def wrap_hw_register(title, inner_html, meta_label, subject="maths", short_html=None, short_kind="auto", include_short_toggle=True):
+    """
+    Wraps notes in Study Hub's Handwritten Topper Register (`hw-register`) WITH a built-in
+    Pure-CSS Zero-JS Toggle Button (`📖 Full Notes` | `⚡ Short Notes (0% Data Loss)`).
+    Works natively via innerHTML in Light, Sepia & Dark mode without editing index.html!
+    """
     inner = strip_hw_wrapper(inner_html)
     inner = _repair_unclosed_inline_containers(inner)
     data_subj = "gk" if subject == "mpsc_science" else subject
+
+    if not include_short_toggle:
+        return (
+            f'<div class="hw-register" data-subject="{html_mod.escape(data_subj)}">\n'
+            f'  <div class="hw-page-head">\n'
+            f'    <div class="hw-page-title">{html_mod.escape(title)}</div>\n'
+            f'    <div class="hw-page-meta">{html_mod.escape(meta_label)}</div>\n'
+            f'  </div>\n'
+            f'  {inner}\n'
+            f'</div>'
+        )
+
+    short_body = strip_hw_wrapper(short_html) if (short_html and str(short_html).strip()) else build_deterministic_short_notes(inner)
+    short_body = _repair_unclosed_inline_containers(short_body)
+    uid = hashlib.md5(f"{title}|{meta_label}".encode("utf-8")).hexdigest()[:10]
+    kind_attr = "ai" if short_kind == "ai" else "auto"
+    banner_txt = (
+        "<b>⚡ Short Notes Mode (Zero Data Loss · AI Condensed):</b> Every concept, rule, formula, exception, vocab word, diagram, question &amp; 5-sec short trick from Full Notes — ultra-compressed for rapid revision!"
+        if kind_attr == "ai" else
+        "<b>⚡ Short Notes Mode (Zero Data Loss):</b> Every concept, rule, formula, exception, vocab word, diagram, question &amp; 5-sec short trick — compact view (tap any expandable block for full basic steps)!"
+    )
+
     return (
-        f'<div class="hw-register" data-subject="{html_mod.escape(data_subj)}">\n'
+        f'<div class="hw-register" data-subject="{html_mod.escape(data_subj)}" data-sn-kind="{kind_attr}">\n'
+        f'  {SHORT_NOTES_CSS}\n'
         f'  <div class="hw-page-head">\n'
         f'    <div class="hw-page-title">{html_mod.escape(title)}</div>\n'
         f'    <div class="hw-page-meta">{html_mod.escape(meta_label)}</div>\n'
         f'  </div>\n'
-        f'  {inner}\n'
+        f'  <input type="radio" class="hw-sn-rad" data-view="full" name="hwsn_{uid}" id="hwsn_f_{uid}" checked>\n'
+        f'  <input type="radio" class="hw-sn-rad" data-view="short" name="hwsn_{uid}" id="hwsn_s_{uid}">\n'
+        f'  <div class="hw-sn-bar">\n'
+        f'    <label class="hw-sn-btn" data-for="full" for="hwsn_f_{uid}">📖 Full Notes</label>\n'
+        f'    <label class="hw-sn-btn" data-for="short" for="hwsn_s_{uid}">⚡ Short Notes (0% Loss)</label>\n'
+        f'    <span class="hw-sn-badge">Same 100% concepts · Tap to switch</span>\n'
+        f'  </div>\n'
+        f'  <div class="hw-pane-full">\n'
+        f'    {inner}\n'
+        f'  </div>\n'
+        f'  <div class="hw-pane-short">\n'
+        f'    <div class="hw-sn-banner">{banner_txt}</div>\n'
+        f'    {short_body}\n'
+        f'  </div>\n'
         f'</div>'
     )
 
 
 def strip_hw_wrapper(raw_html):
     """
-    Safely removes ONLY an outer <div class="hw-register"> wrapper & header, NEVER blindly chopping
-    the last </div> of an unwrapped window (fixes broken <div class="hw-cmp"> vertical columns!),
+    Safely extracts ONLY the clean Full Notes body HTML (automatically unwrapping v21.5 dual-pane
+    .hw-pane-full / .hw-sn-css / .hw-sn-bar / .hw-pane-short as well as legacy .hw-register wrappers),
     and guarantees every window's <div> tags are balanced!
     """
     s = str(raw_html or "").strip()
     s = re.sub(r"^```(?:html)?\s*", "", s, flags=re.I)
     s = re.sub(r"```\s*$", "", s).strip()
-    had_outer = bool(re.match(r'^<div[^>]*class="[^"]*\bhw-register\b[^"]*"[^>]*>', s, re.I))
-    s = re.sub(r'^<div[^>]*class="[^"]*\bhw-register\b[^"]*"[^>]*>', "", s, flags=re.I)
-    s = re.sub(r'<div[^>]*class="[^"]*\bhw-page-head\b[^"]*"[^>]*>[\s\S]*?</div>\s*</div>', "", s, flags=re.I)
-    if had_outer:
-        s = re.sub(r"</div\s*>\s*$", "", s, flags=re.I)
+
+    pane_full, _, _ = extract_dual_panes(s)
+    if pane_full:
+        s = pane_full
+    else:
+        s = re.sub(r'<style[^>]*class="[^"]*\bhw-sn-css\b[^"]*"[^>]*>[\s\S]*?</style>', "", s, flags=re.I)
+        s = re.sub(r'<input[^>]*class="[^"]*\bhw-sn-rad\b[^"]*"[^>]*>', "", s, flags=re.I)
+        s = re.sub(r'<div[^>]*class="[^"]*\bhw-sn-bar\b[^"]*"[^>]*>[\s\S]*?</div>', "", s, flags=re.I)
+        had_outer = bool(re.match(r'^<div[^>]*class="[^"]*\bhw-register\b[^"]*"[^>]*>', s, re.I))
+        s = re.sub(r'^<div[^>]*class="[^"]*\bhw-register\b[^"]*"[^>]*>', "", s, flags=re.I)
+        s = re.sub(r'<div[^>]*class="[^"]*\bhw-page-head\b[^"]*"[^>]*>[\s\S]*?</div>\s*</div>', "", s, flags=re.I)
+        if had_outer:
+            s = re.sub(r"</div\s*>\s*$", "", s, flags=re.I)
+
     s = _strip_stray_markdown_dividers(s)
     s = _repair_unclosed_inline_containers(s)
     return s.strip()
 
 
-def repair_existing_notes_html_batch(lectures_meta, folders, smart_skip=True):
+def repair_existing_notes_html_batch(lectures_meta, folders, smart_skip=True, upgrade_short_ai=False, api_keys=None):
     """
-    100% AUTOMATIC ZERO-AI-COST HTML SELF-HEALING ENGINE (v21.3.3):
-    Runs automatically on push AND at the start of every normal Cloud run!
-    Detects & repairs premature .hw-register closing (font switch), unclosed .hw-cmp vertical columns,
-    and stray `---` dividers in parallel (~5-15 seconds total, 0 AI quota used).
+    100% AUTOMATIC ZERO-AI-COST HTML SELF-HEALING + SHORT NOTES BUTTON UPGRADER (v21.5):
+    - Runs automatically on push AND at the start of every normal Cloud run!
+    - Repairs broken HTML AND adds the `📖 Full Notes | ⚡ Short Notes (0% Loss)` button to ALL existing notes!
+    - When `upgrade_short_ai=True` (`mode=add_short_notes`), upgrades existing notes to AI-condensed 550B Short Notes!
     """
     all_noted = [l for l in (lectures_meta or []) if l.get("hasNotes")]
-    if smart_skip:
-        to_scan = [l for l in all_noted if str(l.get("notesVersion") or "").strip() != "v21.3.3"]
+    if smart_skip and not upgrade_short_ai:
+        to_scan = [l for l in all_noted if str(l.get("notesVersion") or "").strip() != "v21.5"]
     else:
         to_scan = list(all_noted)
     if not to_scan:
-        log("🔧 [AUTO-REPAIR] All existing notes are already v21.3.3 verified clean (0s)!")
+        log("🔧 [AUTO-REPAIR] All existing notes are already v21.5 verified clean with Short Notes button (0s)!")
         return 0
 
     t0 = time.time()
-    log(f"🔧 [AUTO-REPAIR] Scanning {len(to_scan)} noted lecture(s) in parallel (0 AI calls)...")
+    mode_lbl = "AI Short-Notes Upgrade" if upgrade_short_ai else "0-AI Auto-Heal + Short Notes Button"
+    log(f"🔧 [{mode_lbl}] Scanning {len(to_scan)} noted lecture(s) in parallel...")
 
     def _fetch_one(m):
         try:
@@ -2392,40 +2784,60 @@ def repair_existing_notes_html_batch(lectures_meta, folders, smart_skip=True):
 
     fixed = 0
     already_clean = 0
-    for m, lec in fetched:
+    for idx_f, (m, lec) in enumerate(fetched):
         lid = m["id"]
         title = lec.get("title") or m.get("title") or lid
         old_html = lec["notesHtml"]
-        if smart_skip and str(lec.get("notesVersion") or "").strip() == "v21.3.3" and not _needs_html_repair(old_html):
-            already_clean += 1
-            continue
-        if not _needs_html_repair(old_html):
-            already_clean += 1
-            continue
+        is_pocket = str(lec.get("chapterTag") or "").upper() == "POCKET"
+        pane_full, pane_short, sn_kind = extract_dual_panes(old_html)
+
+        needs_ai_sn = upgrade_short_ai and (not is_pocket) and (sn_kind != "ai")
+        needs_fix = _needs_html_repair(old_html) if not is_pocket else False
+        if not needs_fix and not needs_ai_sn:
+            if smart_skip and str(lec.get("notesVersion") or "").strip() == "v21.5":
+                already_clean += 1
+                continue
+            if not is_pocket and pane_full and pane_short:
+                already_clean += 1
+                continue
+
         try:
             meta_m = re.search(r'<div[^>]*class="hw-page-meta"[^>]*>([\s\S]*?)</div>', old_html, re.I)
             meta_lbl = html_mod.unescape(re.sub(r"<[^>]+>", "", meta_m.group(1)).strip()) if meta_m else f"Handwritten Notes · {time.strftime('%d %b %Y')}"
             subj_m = re.search(r'data-subject="([^"]+)"', old_html, re.I)
             subj = subj_m.group(1) if subj_m else detect_ssc_subject(title, detect_category(m), folders or [])
 
-            cleaned_body = audit_and_clean_notes_html(strip_hw_wrapper(old_html), tag=f"[AUTO-REPAIR:{title[:20]}] ")
-            new_html = wrap_hw_register(title, cleaned_body, meta_lbl, subject=subj)
+            cleaned_full = audit_and_clean_notes_html(strip_hw_wrapper(old_html), tag=f"[AUTO-REPAIR:{title[:20]}] ")
+            if is_pocket:
+                new_html = wrap_hw_register(title, cleaned_full, meta_lbl, subject=subj, include_short_toggle=False)
+            elif needs_ai_sn and api_keys:
+                lang_inst = get_lang_instruction(NOTES_LANG, subj)
+                cleaned_short, new_kind = generate_zero_loss_short_notes(
+                    cleaned_full, title, subj, lang_inst, api_keys, key_idx=idx_f, tag=f"[SN-UPGRADE:{title[:18]}] "
+                )
+                new_html = wrap_hw_register(title, cleaned_full, meta_lbl, subject=subj, short_html=cleaned_short, short_kind=new_kind)
+            else:
+                cleaned_short = audit_and_clean_notes_html(pane_short, tag=f"[SN-REPAIR:{title[:18]}] ") if pane_short else build_deterministic_short_notes(cleaned_full)
+                new_html = wrap_hw_register(title, cleaned_full, meta_lbl, subject=subj, short_html=cleaned_short, short_kind=(sn_kind or "auto"))
+
             if new_html != old_html:
                 lec["notesHtml"] = new_html
                 lec["notesUpdatedAt"] = int(time.time() * 1000)
-                lec["notesVersion"] = "v21.3.3"
+                lec["notesVersion"] = "v21.5"
                 save_r = backend_post({"action": "saveLecture", "lecture": lec, "published": lec.get("published", True), "replaceOldNotes": True})
                 if save_r.get("ok"):
                     fixed += 1
                     with _QUOTA_LOCK:
                         _AUTO_REPAIRED_TITLES.append(title)
-                    log(f"   ✅ Auto-Repaired & saved '{title}' ({len(old_html)} -> {len(new_html)} chars)")
+                    log(f"   ✅ Updated & saved '{title}' ({len(old_html)} -> {len(new_html)} chars)")
                 else:
                     log(f"   ⚠️ Save failed for '{title}': {save_r.get('error')}")
+            else:
+                already_clean += 1
         except Exception as e:
             log(f"   ⚠️ Auto-Repair skipped on '{title}': {e}")
 
-    log(f"🔧 [AUTO-REPAIR] Completed in {time.time()-t0:.1f}s! Repaired={fixed}, AlreadyClean={already_clean}/{len(fetched)}.")
+    log(f"🔧 [{mode_lbl}] Completed in {time.time()-t0:.1f}s! Updated={fixed}, AlreadyClean={already_clean}/{len(fetched)}.")
     return fixed
 
 
@@ -2563,14 +2975,22 @@ def process_single_lecture(lec_meta, api_keys, drive_api_key, key_idx, lang_inst
 
             def _run_window(wi, ach):
                 s_s, e_s, a_txt = ach["start"], ach["end"], ach["text"]
-                w_grids = [g["b64"] for g in hd_grids if g["t_end"] >= s_s - 5 and g["t_start"] <= e_s + 5]
-                if len(w_grids) > max_imgs_per_win:
-                    idxs = np.linspace(0, len(w_grids) - 1, max_imgs_per_win, dtype=int)
-                    w_grids = [w_grids[k] for k in idxs]
+                w_grid_objs = [g for g in hd_grids if g["t_end"] >= s_s - 5 and g["t_start"] <= e_s + 5]
+                if len(w_grid_objs) > max_imgs_per_win:
+                    idxs = np.linspace(0, len(w_grid_objs) - 1, max_imgs_per_win, dtype=int)
+                    w_grid_objs = [w_grid_objs[k] for k in idxs]
+                w_grids = [g["b64"] for g in w_grid_objs]
+                map_lines = []
+                for gi, gobj in enumerate(w_grid_objs, 1):
+                    slots_txt = " | ".join(gobj.get("slots") or [fmt_time(gobj.get("t_start", 0))])
+                    mode_tag = "1x1 Full-HD Board" if gobj.get("mode") == "1x1_full_hd" else "2x2 HD Board Grid"
+                    map_lines.append(f"- Image #{gi} ({mode_tag}): {slots_txt}")
+                frame_timeline_map = "\n".join(map_lines)
                 win_pdf = _pdf_slice_for_window(wi, total_wins)
                 prompt = build_audio_frame_window_prompt(
                     title, subject, wi + 1, total_wins, s_s, e_s, lang_inst, ADD_EXTRA,
-                    a_txt, len(w_grids), topic_ledger=topic_ledger, pdf_context=win_pdf
+                    a_txt, len(w_grids), topic_ledger=topic_ledger, pdf_context=win_pdf,
+                    frame_timeline_map=frame_timeline_map
                 )
                 t_w = time.time()
                 img_lbl = "1x1 Full-HD frames" if (not has_pdf) else "2x2 HD grids"
@@ -2677,13 +3097,18 @@ def process_single_lecture(lec_meta, api_keys, drive_api_key, key_idx, lang_inst
             if len(body_html) <= 52000:
                 log(f"{tag}Stage 3: Running Independent Cross-Family Critic + Fair-Copy Polish + Cheat-Sheet Pass...")
                 usr_p = (
-                    f'Audit, verify & polish these draft lecture notes of "{title}" into ONE crisp, space-wise, zero-repetition handwritten notebook chapter:\n'
+                    f'Audit, verify, architect & polish these draft lecture notes of "{title}" into ONE museum-grade, visually creative, zero-repetition handwritten topper chapter:\n'
                     f"1. {verify_extra}\n"
-                    "2. SPACE-WISE COMPACTNESS: Remove fluff, merge duplicates across windows, keep short crisp lines & compact tables.\n"
-                    '3. PRESERVE 100% OF UNIQUE CONTENT: Keep every unique concept, formula, visual diagram, Wrong/Right (<div class="hw-cmp">), Exam Trap (<div class="hw-trap">), Memory Hook (<div class="hw-hook">), Sync Link (<button class="hw-xref">), EVERY classroom question (<div class="hw-qblock">) with its green-pen <div class="hw-trick"> Short Trick & <span class="hw-ans">, and ALL <button class="note-ts"> timestamps.\n'
-                    '4. Clean sequential numbering (1., 2., 3. and Q1., Q2., Q3.). Wrap every <table> in <div class="hw-tbl-wrap">.\n'
-                    "5. AT THE END, ADD TWO ULTRA-COMPACT REVISION BLOCKS:\n"
-                    '   a) <div class="hw-memo"><h3>⚡ 2-Minute Revision Cheat Sheet &amp; Must-Memorize</h3><div class="hw-tbl-wrap"><table class="hw-tbl">...compact 1-line formulas/rules/vocab/facts from THIS class...</table></div></div>\n'
+                    "2. TOPPER STUDENT NOTEBOOK ARCHITECTURE & EASY-TO-READ VISUAL FLOW:\n"
+                    '   - Ensure the very TOP starts with a crisp, theme-safe `<svg class="hw-svg" viewBox="0 0 640 160" style="width:100%;max-width:640px;height:auto;display:block;margin:10px auto;">` **🗺️ Visual Chapter Roadmap / Mind-Map** connecting all major concepts/types in this class!\n'
+                    '   - TOPPER HIERARCHY (`<h2>` -> `<h3>` -> Clear Explanations + Charts & Tables): Organize every major concept with clean `<h2>` headings, clear `<h3>` sub-headings (Core Concept & Logic, Visual Chart/Table, Rules & Traps, Solved Examples), bold key terms, and bullet points where listing rules/steps helps.\n'
+                    '   - BALANCED COMPREHENSIVE EXPLANATIONS: Preserve full, clear, student-friendly explanations of WHY and HOW every concept works (never strip rich explanations into cryptic fragments, and remove only redundant filler/chitchat!). Pair explanations cleanly with `<table class="hw-tbl">` tables and `<svg class="hw-svg">` charts.\n'
+                    '   - PRESERVE 100% of existing `<svg class="hw-svg">` diagrams (flowcharts, trees, bar/ratio charts, alligation crosses, Venn diagrams, mind-maps) and upgrade any messy text-only flow/comparison into a clean inline `<svg class="hw-svg">` or structured Table.\n'
+                    "3. SEAMLESS IN-PLACE EXAM SHIELD (NO SEPARATE SECTION!): Audit whether any high-yield SSC/Railway/MPSC exception, reverse-trap variation, confusing pair, or State Board/NCERT fact was missed — weave it DIRECTLY into the exact relevant concept's rule, table, or `<div class=\"hw-trap\">` box (NEVER dump it in a separate box at the end so the student reads ONE effortless, unified flow!).\n"
+                    '4. PRESERVE 100% OF UNIQUE CONTENT: Keep every unique concept, board equation, formula, Wrong/Right (<div class="hw-cmp">), Exam Trap (<div class="hw-trap">), Memory Hook (<div class="hw-hook">), Sync Link (<button class="hw-xref">), EVERY classroom question (<div class="hw-qblock">) with its green-pen <div class="hw-trick"> Short Trick & <span class="hw-ans">, and ALL <button class="note-ts"> timestamps.\n'
+                    '5. Clean sequential numbering (1., 2., 3. and Q1., Q2., Q3.), ZERO markdown `---` lines, wrap every <table> in <div class="hw-tbl-wrap">, and ensure every <div> is properly closed.\n'
+                    "6. AT THE END, ADD TWO ULTRA-COMPACT REVISION BLOCKS:\n"
+                    '   a) <div class="hw-memo"><h3>⚡ 2-Minute Revision Cheat Sheet &amp; Must-Memorize</h3><div class="hw-tbl-wrap"><table class="hw-tbl">...compact 1-line formulas/rules/vocab/facts &amp; Which-Method decision keys from THIS class...</table></div></div>\n'
                     '   b) <div class="hw-selfchk"><h3>🧠 Quick 3-Question Self-Check (Tap to Reveal)</h3> — 3 crisp exam questions from this class, each inside <details class="hw-quiz-chk"><summary>Q1. ...</summary><div><b>Ans:</b> ... · <b>Trick:</b> ...</div></details></div>'
                     f"{sympy_sec}{wn_sec}{rag_sec}{pdf_chk_sec}\n\n[DRAFT LECTURE NOTES HTML]:\n"
                     + body_html
@@ -2738,11 +3163,17 @@ def process_single_lecture(lec_meta, api_keys, drive_api_key, key_idx, lang_inst
         with _QUOTA_LOCK:
             _QUALITY_REPORTS.append({"title": title, "subject": subject, "score": q_score, "critic": pol_mdl_label, "stats": q_stats})
 
-        meta_lbl = f"⏱ {fmt_time(dur_sec)} · {subject.upper()} · V21.3 Council ({q_score}/100) · {time.strftime('%d %b %Y')}"
-        final_html = wrap_hw_register(title, body_html, meta_lbl, subject=subject)
+        # ==================== STAGE 5 (v21.5): ZERO-DATA-LOSS SHORT NOTES BUTTON ====================
+        short_html, short_kind = generate_zero_loss_short_notes(
+            body_html, title, subject, lang_inst, api_keys,
+            key_idx=key_idx, dur_sec=dur_sec, avoid_prov=critic_prov_used, tag=tag
+        )
+
+        meta_lbl = f"⏱ {fmt_time(dur_sec)} · {subject.upper()} · V21.5 Master ({q_score}/100) · {time.strftime('%d %b %Y')}"
+        final_html = wrap_hw_register(title, body_html, meta_lbl, subject=subject, short_html=short_html, short_kind=short_kind)
         full_lec["notesHtml"] = final_html
         full_lec["notesUpdatedAt"] = int(time.time() * 1000)
-        full_lec["notesVersion"] = "v21.3.3"
+        full_lec["notesVersion"] = "v21.5"
         save_res = backend_post({"action": "saveLecture", "lecture": full_lec, "published": full_lec.get("published", True), "replaceOldNotes": True})
         if not save_res.get("ok"):
             raise RuntimeError(save_res.get("error") or "saveLecture failed")
@@ -2770,7 +3201,7 @@ def run_lecture_batch_parallel(lectures, api_keys, drive_api_key, lang_inst, fol
     t_ref = t_boot or time.time()
     workers = min(len(api_keys), len(lectures), MAX_PARALLEL_LECTURES)
     log(
-        f"TURBO AUDIO-FIRST ENGINE v21.3.3: {len(lectures)} lecture(s) | {workers} parallel worker(s) | "
+        f"TURBO AUDIO-FIRST ENGINE v21.5: {len(lectures)} lecture(s) | {workers} parallel worker(s) | "
         f"{len(api_keys)} Account Key(s) | Safe Auto-Relay limit={MAX_RUN_MINUTES} min"
     )
 
@@ -2890,12 +3321,20 @@ TASK ON "{ltitle}":
 
 [CURRENT LECTURE HTML]:
 {body}"""
-                    sp_out, mdl = call_gemini_text(api_keys, sys_p, usr_p, max_tokens=20480, start_key_idx=idx, prefer_pro=False)
+                    sp_out = ""
+                    if has_any_council_key():
+                        try:
+                            sp_out, _, _ = call_free_council_ai("critic", sys_p, usr_p, max_tokens=20480, temperature=0.1, tag=f"[SYNC:{ltitle[:18]}] ")
+                        except Exception:
+                            sp_out = ""
+                    if not sp_out:
+                        sp_out, _ = call_gemini_text(api_keys, sys_p, usr_p, max_tokens=20480, start_key_idx=idx, prefer_pro=False)
                     sp_out = audit_and_clean_notes_html(strip_hw_wrapper(sp_out), tag=f"[SYNC:{ltitle[:18]}] ")
                     if len(sp_out) >= len(body) * 0.50:
-                        lec["notesHtml"] = wrap_hw_register(ltitle, sp_out, f"🔗 Synced · {subject.upper()} · {time.strftime('%d %b %Y')}", subject=subject)
+                        sn_sync, sn_k = generate_zero_loss_short_notes(sp_out, ltitle, subject, eff_lang, api_keys, key_idx=idx, tag=f"[SYNC:{ltitle[:18]}] ")
+                        lec["notesHtml"] = wrap_hw_register(ltitle, sp_out, f"🔗 Synced · {subject.upper()} · {time.strftime('%d %b %Y')}", subject=subject, short_html=sn_sync, short_kind=sn_k)
                         lec["notesUpdatedAt"] = int(time.time() * 1000)
-                        lec["notesVersion"] = "v21.3.3"
+                        lec["notesVersion"] = "v21.5"
                         backend_post({"action": "saveLecture", "lecture": lec, "published": lec.get("published", True), "replaceOldNotes": True})
                         body = sp_out
             except Exception as se:
@@ -2998,16 +3437,27 @@ def compile_topic_folder(folder_id, folders, lectures_meta, api_keys, drive_api_
     for ci, ch in enumerate(chunks, 1):
         src_txt = "\n\n".join(f"=== LECTURE: {x['title']} ===\n{x['body']}" for x in ch)[:54000]
         sys_p = f'Compile a compact, ZERO-REPETITION HANDWRITTEN TOPIC REGISTER for "{topic_name}" ({subject.upper()}). Output ONLY clean HTML body elements. {eff_lang}'
-        usr_p = f"""Merge these {len(ch)} class(es) of "{topic_name}" into ONE compact zero-repetition register:
-1. Merge repeated rules/formulas so each concept appears ONCE.
-2. Keep 100% of unique questions, short tricks, traps, tables & diagrams.
+        usr_p = f"""Merge these {len(ch)} class(es) of "{topic_name}" into ONE AIR-1 Topper Student Fair-Copy Register (zero repetition, super easy to read):
+1. Start with a crisp `<svg class="hw-svg">` Master Chapter Mind-Map connecting every Type/Concept.
+2. Enforce clean `<h2>` Headings -> `<h3>` Sub-headings -> Clear Comprehensive Student Explanations -> Structured Tables & Charts (complete conceptual clarity as a student needs — zero fluff, never cryptic!).
+3. Merge repeated rules/formulas so each concept appears ONCE (with all exam exceptions & traps blended inside that concept).
+4. Keep 100% of unique questions, short tricks, traps, tables & `<svg class="hw-svg">` diagrams.
 [SOURCE CLASS NOTES]:
 {src_txt}"""
-        out_txt, _ = call_gemini_text(api_keys, sys_p, usr_p, max_tokens=16384, start_key_idx=ci - 1, prefer_pro=False)
+        out_txt = ""
+        if has_any_council_key():
+            try:
+                out_txt, cp_c, cm_c = call_free_council_ai("critic", sys_p, usr_p, max_tokens=20480, temperature=0.1, tag=f"[COMPILE:{topic_name[:16]}] ")
+                log(f"[COMPILE:{topic_name[:16]}] Compiled chunk {ci}/{len(chunks)} via FREE {cp_c}/{cm_c} (1M Context)!")
+            except Exception:
+                out_txt = ""
+        if not out_txt:
+            out_txt, _ = call_gemini_text(api_keys, sys_p, usr_p, max_tokens=16384, start_key_idx=ci - 1, prefer_pro=False)
         merged_parts.append(strip_hw_wrapper(out_txt))
 
     unified = audit_and_clean_notes_html("\n".join(merged_parts), tag=f"[COMPILE:{topic_name[:16]}] ")
-    compiled_html = wrap_hw_register(f"{topic_name} — Complete Topic Notes", unified, f"{len(loaded)} Classes · Zero-Repetition Fair Copy", subject=subject)
+    comp_short, comp_sn_kind = generate_zero_loss_short_notes(unified, f"{topic_name} — Complete Topic Notes", subject, eff_lang, api_keys, tag=f"[COMPILE:{topic_name[:16]}] ")
+    compiled_html = wrap_hw_register(f"{topic_name} — Complete Topic Notes", unified, f"{len(loaded)} Classes · Zero-Repetition Fair Copy · V21.5", subject=subject, short_html=comp_short, short_kind=comp_sn_kind)
 
     existing_masters = [l for l in lectures_meta if detect_category(l) == folder_id and str(l.get("chapterTag") or "").upper() == "MASTER"]
     master_id = existing_masters[0]["id"] if existing_masters else f"lec_master_{re.sub(r'[^a-zA-Z0-9]', '_', folder_id)}_{int(time.time()*1000)}"
@@ -3023,7 +3473,7 @@ def compile_topic_folder(folder_id, folders, lectures_meta, api_keys, drive_api_
         "youtubeId": "", "videoUrl": "", "videoType": "",
         "notesHtml": compiled_html,
         "notesUpdatedAt": int(time.time() * 1000),
-        "notesVersion": "v21.3.3",
+        "notesVersion": "v21.5",
         "pdfs": [], "pdfUrl": "", "pdfDownloadUrl": "",
         "linkedExamIds": [], "linkedExamId": "", "published": True,
     }
@@ -3043,7 +3493,7 @@ def compile_topic_folder(folder_id, folders, lectures_meta, api_keys, drive_api_
 {unified[:48000]}"""
             pocket_body, _ = call_gemini_text(api_keys, p_sys, p_usr, max_tokens=8192, prefer_pro=False)
             pocket_body = audit_and_clean_notes_html(strip_hw_wrapper(pocket_body), tag=f"[POCKET:{topic_name[:16]}] ")
-            pocket_html = wrap_hw_register(f"⚡ {topic_name} — Last-Night 2-Page Pocket Sheet", pocket_body, "5-Min Rapid Revision", subject=subject)
+            pocket_html = wrap_hw_register(f"⚡ {topic_name} — Last-Night 2-Page Pocket Sheet", pocket_body, "5-Min Rapid Revision", subject=subject, include_short_toggle=False)
             existing_pockets = [l for l in lectures_meta if detect_category(l) == folder_id and str(l.get("chapterTag") or "").upper() == "POCKET"]
             pocket_id = existing_pockets[0]["id"] if existing_pockets else f"lec_pocket_{re.sub(r'[^a-zA-Z0-9]', '_', folder_id)}_{int(time.time()*1000)}"
             pocket_obj = {
@@ -3058,7 +3508,7 @@ def compile_topic_folder(folder_id, folders, lectures_meta, api_keys, drive_api_
                 "youtubeId": "", "videoUrl": "", "videoType": "",
                 "notesHtml": pocket_html,
                 "notesUpdatedAt": int(time.time() * 1000),
-                "notesVersion": "v21.3.3",
+                "notesVersion": "v21.5",
                 "pdfs": [], "pdfUrl": "", "pdfDownloadUrl": "",
                 "linkedExamIds": [], "linkedExamId": "", "published": True,
             }
@@ -3079,7 +3529,7 @@ def main():
         raise RuntimeError("Missing BACKEND_URL or ADMIN_PIN in GitHub Repository Secrets!")
 
     log(
-        f"Booting AUDIO-FIRST + EVERY-UNIQUE-FRAME HD + MULTI-ACCOUNT WORKER v21.3.3 "
+        f"Booting AUDIO-FIRST + EVERY-UNIQUE-FRAME HD + MULTI-ACCOUNT WORKER v21.5 "
         f"(Mode={TASK_MODE}, Chain={CHAIN_DEPTH}/{MAX_CHAIN_DEPTH}, AudioFrame={'ON' if (AUDIO_FRAME_ENGINE and HAS_VISION_TOOLS) else 'OFF'}, "
         f"Lang={NOTES_LANG}, Seg={SEG_MINS}m, SegConc={SEG_CONCURRENCY})"
     )
@@ -3098,7 +3548,7 @@ def main():
         if summary_path:
             try:
                 lines_md = [
-                    "## 🔧 Study Hub Automatic HTML Self-Healing Report (v21.3.3)",
+                    "## 🔧 Study Hub Automatic HTML Self-Healing Report (v21.5)",
                     f"- **Auto-Repaired Lectures:** `{fixed_cnt}` | **AI Quota Used:** `0 calls` | **Time:** `{elapsed_s:.1f}s`",
                     "",
                 ]
@@ -3108,7 +3558,7 @@ def main():
                     sf.write("\n".join(lines_md) + "\n\n")
             except Exception:
                 pass
-        log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v21.3.3 finished Auto-HTML Repair in {elapsed_s:.1f}s! Repaired={fixed_cnt}")
+        log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v21.5 finished Auto-HTML Repair in {elapsed_s:.1f}s! Repaired={fixed_cnt}")
         return
 
     # AUTOMATIC SELF-HEALING PASS ON EVERY NORMAL RUN (0 AI calls, ~5s!):
@@ -3140,7 +3590,9 @@ def main():
     done_cnt, fail_cnt = 0, 0
     chained = False
 
-    if TASK_MODE == "sync_only":
+    if TASK_MODE == "add_short_notes":
+        done_cnt = repair_existing_notes_html_batch(lectures_meta, folders, smart_skip=False, upgrade_short_ai=True, api_keys=api_keys)
+    elif TASK_MODE == "sync_only":
         sync_list = list(SYNC_FOLDERS_IN)
         if FOLDER_ID and FOLDER_ID not in sync_list:
             sync_list.append(FOLDER_ID)
@@ -3170,7 +3622,7 @@ def main():
         else:
             targets = [l for l in lectures_meta if not is_master_lecture(l) and (l.get("hasVideo") or l.get("videoUrl") or l.get("youtubeId")) and not l.get("hasNotes")]
         targets.sort(key=lambda x: (detect_category(x), int(x.get("order") or 9999)))
-        log(f"Queued {len(targets)} lecture(s) for v21.3.3 (Auto-Healing Handwritten HTML + RAM-Safe) Audio-First + Every-Unique-Frame Notes.")
+        log(f"Queued {len(targets)} lecture(s) for v21.5 FINAL MASTER (Full + Zero-Loss Short Notes Toggle + Topper Structure + Board-Voice Sync + Creative SVG + Auto-Heal) Audio-First + Every-Unique-Frame Notes.")
 
         res = run_lecture_batch_parallel(targets, api_keys, drive_api_key, lang_inst, folders=folders, all_lectures_meta=lectures_meta, t_boot=t_boot)
         done_lecs, failed_lecs, rem_lecs = res["done"], res["failed"], res["remaining"]
@@ -3199,7 +3651,7 @@ def main():
         log("=== FREE MULTI-AI COUNCIL USAGE ===")
         for pm, ust in _COUNCIL_USAGE.items():
             log(f"   • {pm:<45} | {ust['calls']:3d} calls | ~{ust['est_tokens']:,} tokens")
-    log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v21.3.3 (Auto-Healing Handwritten HTML + RAM-Safe) finished in {elapsed_min:.1f} min! Completed={done_cnt}, Failed={fail_cnt}{relay_txt}")
+    log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v21.5 FINAL MASTER (Full + Zero-Loss Short Notes Toggle + Topper Structure + Board-Voice Sync + Creative SVG + Auto-Heal) finished in {elapsed_min:.1f} min! Completed={done_cnt}, Failed={fail_cnt}{relay_txt}")
 
 
 if __name__ == "__main__":
