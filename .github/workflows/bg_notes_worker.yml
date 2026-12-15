@@ -1,10 +1,14 @@
 name: SSC Cloud Background Notes Worker
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/cloud_notes_worker.py'
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Task mode: missing | rewrite_all | lectures | compile_topic | sync_topic | sync_only'
+        description: 'Task mode: missing | repair_html | rewrite_all | lectures | compile_topic | sync_topic | sync_only'
         required: true
         default: 'missing'
       target_ids:
@@ -53,6 +57,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install FFmpeg (Audio Extraction + Board Frame Scanner)
+        if: ${{ github.event_name != 'push' && github.event.inputs.mode != 'repair_html' }}
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
 
       - name: Setup Python
@@ -60,12 +65,17 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install v21.3 Audio-First & Every-Unique-Frame Libraries
+      - name: Install Fast Repair Library (0-AI Auto-Heal Mode)
+        if: ${{ github.event_name == 'push' || github.event.inputs.mode == 'repair_html' }}
+        run: pip install --quiet requests
+
+      - name: Install v21.3.3 Audio-First & Every-Unique-Frame Libraries
+        if: ${{ github.event_name != 'push' && github.event.inputs.mode != 'repair_html' }}
         run: |
           pip install --quiet requests pypdf opencv-python-headless Pillow numpy yt-dlp sympy nltk
           python3 -c "import nltk; nltk.download('wordnet', quiet=True); nltk.download('omw-1.4', quiet=True)"
 
-      - name: Run v21.3 Audio-First + Every-Unique-Frame HD + Multi-Key Notes Worker
+      - name: Run v21.3.3 Auto-Healing + Audio-First Multi-AI Council Notes Worker
         env:
           BACKEND_URL: ${{ secrets.BACKEND_URL }}
           ADMIN_PIN: ${{ secrets.ADMIN_PIN }}
@@ -80,7 +90,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPO_AUTO: ${{ github.repository }}
           GITHUB_BRANCH_AUTO: ${{ github.ref_name }}
-          TASK_MODE: ${{ github.event.inputs.mode }}
+          TASK_MODE: ${{ github.event_name == 'push' && 'repair_html' || github.event.inputs.mode }}
           TARGET_IDS: ${{ github.event.inputs.target_ids }}
           FOLDER_ID: ${{ github.event.inputs.folder_id }}
           AUTO_SYNC_DEFAULT: ${{ github.event.inputs.auto_sync || 'false' }}
