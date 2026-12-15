@@ -1,0 +1,92 @@
+name: SSC Cloud Background Notes Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Task mode: missing | rewrite_all | lectures | compile_topic | sync_topic | sync_only'
+        required: true
+        default: 'missing'
+      target_ids:
+        description: 'Comma-separated lecture IDs (for mode=lectures)'
+        required: false
+        default: ''
+      folder_id:
+        description: 'Chapter Folder ID or Name (e.g. Percentage / Noun — for manual sync_topic or compile_topic)'
+        required: false
+        default: ''
+      auto_sync:
+        description: 'Run Auto-Sync after daily batch? Keep false to save 25% API quota (use manual sync_topic when chapter finishes)'
+        required: false
+        default: 'false'
+      notes_lang:
+        description: 'english | marathi_bilingual | bilingual_en_mr | hinglish'
+        required: false
+        default: 'english'
+      add_extra:
+        description: 'Blend extra topper knowledge (true/false)'
+        required: false
+        default: 'true'
+      seg_mins:
+        description: 'Window size in minutes (default 20 (15m auto for PDF-less English) for Audio-First HD)'
+        required: false
+        default: '20'
+      sync_folders:
+        description: 'Auto-relay pending folder IDs for Cloud Sync (internal)'
+        required: false
+        default: ''
+      chain_depth:
+        description: 'Auto-relay chain counter (internal, 0..6)'
+        required: false
+        default: '0'
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  run-bg-notes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg (Audio Extraction + Board Frame Scanner)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install v21.3 Audio-First & Every-Unique-Frame Libraries
+        run: |
+          pip install --quiet requests pypdf opencv-python-headless Pillow numpy yt-dlp sympy nltk
+          python3 -c "import nltk; nltk.download('wordnet', quiet=True); nltk.download('omw-1.4', quiet=True)"
+
+      - name: Run v21.3 Audio-First + Every-Unique-Frame HD + Multi-Key Notes Worker
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          ADMIN_PIN: ${{ secrets.ADMIN_PIN }}
+          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO_AUTO: ${{ github.repository }}
+          GITHUB_BRANCH_AUTO: ${{ github.ref_name }}
+          TASK_MODE: ${{ github.event.inputs.mode }}
+          TARGET_IDS: ${{ github.event.inputs.target_ids }}
+          FOLDER_ID: ${{ github.event.inputs.folder_id }}
+          AUTO_SYNC_DEFAULT: ${{ github.event.inputs.auto_sync || 'false' }}
+          NOTES_LANG: ${{ github.event.inputs.notes_lang }}
+          ADD_EXTRA: ${{ github.event.inputs.add_extra }}
+          SEG_MINS: ${{ github.event.inputs.seg_mins }}
+          SYNC_FOLDERS: ${{ github.event.inputs.sync_folders }}
+          CHAIN_DEPTH: ${{ github.event.inputs.chain_depth }}
+        run: python3 scripts/cloud_notes_worker.py
