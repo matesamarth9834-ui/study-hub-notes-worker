@@ -32,9 +32,17 @@ on:
         required: false
         default: 'true'
       seg_mins:
-        description: 'Window size in minutes (default 20 (15m auto for PDF-less English) for Audio-First HD)'
+        description: 'Window size in minutes (default 20; 15m auto for PDF-less English)'
         required: false
         default: '20'
+      max_parallel:
+        description: '4x Parallel Turbo lectures (default 4 for 8-10 keys; auto-scales down safely if fewer keys)'
+        required: false
+        default: '4'
+      seg_concurrency:
+        description: 'Concurrent windows per lecture (default 3 for 8-10 keys)'
+        required: false
+        default: '3'
       sync_folders:
         description: 'Auto-relay pending folder IDs for Cloud Sync (internal)'
         required: false
@@ -45,7 +53,7 @@ on:
         default: '0'
 
 permissions:
-  contents: read
+  contents: write
   actions: write
 
 jobs:
@@ -69,13 +77,13 @@ jobs:
         if: ${{ github.event_name == 'push' || github.event.inputs.mode == 'repair_html' }}
         run: pip install --quiet requests
 
-      - name: Install v21.5 Audio-First & Every-Unique-Frame Libraries
+      - name: Install v21.6 4x Turbo + Smart Split Libraries
         if: ${{ github.event_name != 'push' && github.event.inputs.mode != 'repair_html' }}
         run: |
           pip install --quiet requests pypdf opencv-python-headless Pillow numpy yt-dlp sympy nltk
           python3 -c "import nltk; nltk.download('wordnet', quiet=True); nltk.download('omw-1.4', quiet=True)"
 
-      - name: Run v21.5 Auto-Healing + Audio-First Multi-AI Council Notes Worker
+      - name: Run v21.6 4x Parallel Turbo + Kaggle Smart Split Notes Worker
         env:
           BACKEND_URL: ${{ secrets.BACKEND_URL }}
           ADMIN_PIN: ${{ secrets.ADMIN_PIN }}
@@ -90,6 +98,10 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPO_AUTO: ${{ github.repository }}
           GITHUB_BRANCH_AUTO: ${{ github.ref_name }}
+          KAGGLE_PACK_TAG: 'kaggle-packs-cache'
+          AUTO_DELETE_KAGGLE_PACK: 'true'
+          MAX_PARALLEL_LECTURES: ${{ github.event.inputs.max_parallel || '4' }}
+          SEG_CONCURRENCY: ${{ github.event.inputs.seg_concurrency || '3' }}
           TASK_MODE: ${{ github.event_name == 'push' && 'repair_html' || github.event.inputs.mode }}
           TARGET_IDS: ${{ github.event.inputs.target_ids }}
           FOLDER_ID: ${{ github.event.inputs.folder_id }}
