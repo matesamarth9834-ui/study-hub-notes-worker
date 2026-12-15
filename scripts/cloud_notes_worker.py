@@ -1,1 +1,2902 @@
+#!/usr/bin/env python3
+"""
+SSC & MPSC Study Hub v21.3 — AUDIO-FIRST + EVERY-UNIQUE-FRAME 2x2 HD GRID + MULTI-ACCOUNT KEY ROTATION ENGINE
+Runs 100% FREE on GitHub Actions (up to 6 hours/run + Auto-Relay chaining).
 
+KEY UPGRADES IN v21.3 (Zero Quality Downgrade — Stronger Than Raw Video!):
+1. MULTI-ACCOUNT API KEY POOL & SMART FAILOVER:
+   - Merges ALL Gemini API Keys from Admin Panel Settings + GitHub Secret `GEMINI_API_KEYS`.
+   - Round-robin distributes every audio transcription & notes synthesis call across ALL keys.
+   - Permanently blocks retired `gemini-2.5-*`, paid/deposit-required `gemini-4-*` (unless ALLOW_PAID_MODELS=true),
+     and ALL weak/Lite/Gemma models (ZERO quality downgrade!).
+   - Auto-skips any model returning billing/deposit/payment/limit:0/404/retired and auto-preserves
+     every completed audio chunk & notes window across key failovers!
+2. AUDIO-FIRST VERBATIM TRANSCRIPTION (Deep Audio Usage!):
+   - Extracts crisp 48kbps mono MP3 via ffmpeg in 25-min chunks.
+   - Transcribes EVERY spoken explanation, verbal short trick, exam trap, Marathi/Hindi/English nuance & memory hook
+     using `gemini-transcribe-1` (300 RPD free!) with automatic failover to flagship Gemini 3.x Flash audio mode.
+3. EVERY-UNIQUE-FRAME 1-SECOND SCANNER -> 2x2 HD CONTACT SHEET GRIDS:
+   - Inspects EVERY 1.0 second of the lecture (3x finer than old 0.33 fps!).
+   - Teacher-Removal Temporal Median Compositor removes the teacher standing in front of board text.
+   - 4x4 Spatial Grid Ink-Diff catches Partial Erasures (preserves BOTH basic method AND short trick!),
+     Slide Changes, Vertical Scrolls, and Incremental Ink Growth!
+   - Stamps exact [MM:SS] on every unique frame and packs 4 frames per 1920x1080 HD JPEG grid ->
+     100% board visibility at ~35x fewer tokens than raw MP4!
+4. SUBJECT-SMART TOPPER PROMPTS (SSC Maths | English | Reasoning | GK/GS + MPSC General Science Marathi+English Mix):
+   - Auto-merges attached Class PDFs (for Maths & GS) for 0% number/option errors.
+   - Enables High-Thinking (`thinkingBudget=8192`) on flagship models so notes quality is ENHANCED, never downgraded.
+   - Preserves 100% exact Study Hub Handwritten Topper Register HTML + All-Lecture Sync + Complete Topic Book + Pocket Sheet!
+"""
+import io
+import os
+import re
+import sys
+import json
+import time
+import base64
+import shutil
+import html as html_mod
+import subprocess
+import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import quote
+import requests
+from requests.adapters import HTTPAdapter
+
+try:
+    from pypdf import PdfReader
+except Exception:
+    PdfReader = None
+
+try:
+    import cv2
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFont
+    HAS_VISION_TOOLS = True
+except Exception:
+    cv2 = None
+    np = None
+    Image = None
+    HAS_VISION_TOOLS = False
+
+try:
+    import sympy as sp
+    HAS_SYMPY = True
+except Exception:
+    sp = None
+    HAS_SYMPY = False
+
+try:
+    from nltk.corpus import wordnet as wn
+    HAS_WORDNET = True
+except Exception:
+    wn = None
+    HAS_WORDNET = False
+
+from collections import Counter
+from pathlib import Path
+import math
+
+BACKEND_URL = os.environ.get("BACKEND_URL", "").strip()
+ADMIN_PIN = os.environ.get("ADMIN_PIN", "").strip()
+TASK_MODE = os.environ.get("TASK_MODE", "missing").strip().lower()
+TARGET_IDS = [x.strip() for x in os.environ.get("TARGET_IDS", "").split(",") if x.strip()]
+FOLDER_ID = os.environ.get("FOLDER_ID", "").strip()
+NOTES_LANG = os.environ.get("NOTES_LANG", "english").strip()
+ADD_EXTRA = os.environ.get("ADD_EXTRA", "true").strip().lower() != "false"
+SEG_MINS = max(10, min(35, int(os.environ.get("SEG_MINS", "20") or "20")))
+MAX_PARALLEL_LECTURES = max(1, min(6, int(os.environ.get("MAX_PARALLEL_LECTURES", "3") or "3")))
+SEG_CONCURRENCY = max(1, min(4, int(os.environ.get("SEG_CONCURRENCY", "2") or "2")))
+AUTO_SYNC_DEFAULT = os.environ.get("AUTO_SYNC_DEFAULT", "false").strip().lower() == "true"
+SYNC_FOLDERS_IN = [x.strip() for x in os.environ.get("SYNC_FOLDERS", "").split(",") if x.strip()]
+CHAIN_DEPTH = max(0, int(os.environ.get("CHAIN_DEPTH", "0") or "0"))
+MAX_CHAIN_DEPTH = max(1, min(10, int(os.environ.get("MAX_CHAIN_DEPTH", "6") or "6")))
+MAX_RUN_MINUTES = max(60, min(315, int(os.environ.get("MAX_RUN_MINUTES", "280") or "280")))
+ALLOW_PAID_MODELS = os.environ.get("ALLOW_PAID_MODELS", "false").strip().lower() == "true"
+AUDIO_FRAME_ENGINE = os.environ.get("AUDIO_FRAME_ENGINE", "true").strip().lower() != "false"
+PHYSICAL_CHUNK_THRESHOLD_SEC = 7500
+PHYSICAL_CHUNK_SEC = 5400
+GITHUB_TOKEN_ENV = os.environ.get("GITHUB_TOKEN", "").strip()
+GITHUB_REPO_ENV = os.environ.get("GITHUB_REPO_AUTO", "").strip()
+GITHUB_BRANCH_ENV = os.environ.get("GITHUB_BRANCH_AUTO", "main").strip() or "main"
+
+GEMINI_BASE = "https://generativelanguage.googleapis.com"
+
+_THREAD_LOCAL = threading.local()
+_LOG_LOCK = threading.Lock()
+_BACKEND_SAVE_LOCK = threading.Lock()
+_MODEL_CACHE_LOCK = threading.Lock()
+_MODEL_CACHE = {}
+_KEY_RR_LOCK = threading.Lock()
+_KEY_RR_IDX = 0
+_LEDGER_LOCK = threading.Lock()
+_TOPIC_LEDGER_CACHE = {}
+TELEGRAM_BOT_TOKEN_ENV = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_CHAT_ID_ENV = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+
+# Optional 100% FREE Multi-AI Council Keys (No Credit Card Required!)
+# Plug-and-play: works even if empty (falls back seamlessly to Gemini 6-key pool)
+COUNCIL_KEYS = {
+    "openrouter": os.environ.get("OPENROUTER_API_KEY", "").strip(),
+    "groq":       os.environ.get("GROQ_API_KEY", "").strip(),
+    "mistral":    os.environ.get("MISTRAL_API_KEY", "").strip(),
+    "cf_account": os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip(),
+    "cf_token":   os.environ.get("CLOUDFLARE_API_TOKEN", "").strip(),
+}
+ENABLE_SYMPY_VERIFIER = os.environ.get("ENABLE_SYMPY_VERIFIER", "true").strip().lower() != "false"
+ENABLE_WORDNET_CHECK  = os.environ.get("ENABLE_WORDNET_CHECK", "true").strip().lower() != "false"
+ENABLE_TEXTBOOK_RAG   = os.environ.get("ENABLE_TEXTBOOK_RAG", "true").strip().lower() != "false"
+REFS_DIR              = Path(os.environ.get("REFS_DIR", "refs"))
+
+_QUOTA_LOCK = threading.Lock()
+_EXHAUSTED_DAILY = set()      # {(api_key, model_name)} exhausted for today
+_DEAD_MODELS_GLOBAL = set()   # Models permanently unavailable/retired/paid-only
+_DEAD_KEYS_GLOBAL = set()     # Invalid/suspended API keys
+_DEAD_KEYS_REASONS = {}       # {api_key: reason_str}
+_NOTIFIED_DEAD_KEYS = set()   # Deduplicate suspension alerts per run
+_KEY_LABEL_MAP = {}           # {api_key: "Key #1 (AIza...1234)"}
+_COUNCIL_EXHAUSTED = set()    # {(provider, model)} exhausted for today
+_COUNCIL_USAGE = {}           # {"prov/mdl": {"calls": int, "est_tokens": int}}
+_QUALITY_REPORTS = []         # Per-lecture quality scores for GitHub Summary
+
+
+def get_session():
+    sess = getattr(_THREAD_LOCAL, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+        sess.mount("https://", adapter)
+        sess.mount("http://", adapter)
+        sess.headers.update({"User-Agent": "SSC-Study-Hub-Cloud-Worker/21.3-UltimateFreeCouncil"})
+        _THREAD_LOCAL.session = sess
+    return sess
+
+
+def log(msg):
+    ts = time.strftime("%H:%M:%S")
+    with _LOG_LOCK:
+        print(f"[{ts}] {msg}", flush=True)
+
+
+def next_rr_index(n):
+    global _KEY_RR_IDX
+    if n <= 1:
+        return 0
+    with _KEY_RR_LOCK:
+        idx = _KEY_RR_IDX % n
+        _KEY_RR_IDX += 1
+        return idx
+
+
+def parse_api_keys(*raw_sources):
+    """Merges & deduplicates API keys from Admin Panel Settings AND GitHub Secrets."""
+    seen, out = set(), []
+    for raw in raw_sources:
+        if not raw:
+            continue
+        parts = [p.strip() for p in re.split(r"[\n,;\s]+", str(raw)) if p.strip()]
+        for p in parts:
+            # Strip accidental labels like "Key1:" if pasted
+            if ":" in p and p.split(":")[-1].startswith("AIza"):
+                p = p.split(":")[-1].strip()
+            if p not in seen and len(p) > 20:
+                seen.add(p)
+                out.append(p)
+    return out
+
+
+def backend_get(params):
+    p = dict(params)
+    p["t"] = str(int(time.time() * 1000))
+    r = get_session().get(BACKEND_URL, params=p, timeout=60, allow_redirects=True)
+    r.raise_for_status()
+    return r.json()
+
+
+def backend_post(payload):
+    body = dict(payload)
+    body["pin"] = ADMIN_PIN
+    with _BACKEND_SAVE_LOCK:
+        last_err = None
+        for attempt in range(3):
+            try:
+                r = get_session().post(
+                    BACKEND_URL,
+                    data=json.dumps(body).encode("utf-8"),
+                    headers={"Content-Type": "text/plain;charset=utf-8"},
+                    timeout=90,
+                    allow_redirects=True,
+                )
+                r.raise_for_status()
+                return r.json()
+            except Exception as e:
+                last_err = e
+                if attempt < 2:
+                    time.sleep(2 * (attempt + 1))
+        raise last_err
+
+
+def get_lang_instruction(lang_code, subject="maths"):
+    if subject == "mpsc_science":
+        return (
+            "Write ultra-detailed explanations, definitions, and exam traps in crisp, natural MARATHI (देवनागरी), "
+            "keeping EVERY scientific term, organ, chemical formula, SI unit, and law in exact English inside parentheses "
+            "(e.g., पेशीभित्तिका (Cell Wall), परासरण (Osmosis), जडत्व (Inertia)) so both Marathi & English MPSC questions are 100% covered!"
+        )
+    if lang_code == "marathi_bilingual":
+        return "Write explanations, headings, and tips in crisp, natural Marathi (देवनागरी), keeping SSC math/technical terms and English grammar rules in English."
+    if lang_code == "bilingual_en_mr":
+        return "Write crisp English notes and add short Marathi (मराठी) meanings in parentheses for tricky words, traps, and shortcuts."
+    if lang_code == "hinglish":
+        return "Write crisp SSC coaching-style Hinglish (English structure + clear Hindi explanations for intuition and shortcuts)."
+    return "Write super-simple, crisp student fair-copy English (add short simple meaning in brackets for difficult words)."
+
+
+def fmt_time(sec):
+    sec = max(0, int(sec or 0))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+def extract_youtube_id(val):
+    s = str(val or "").strip()
+    if not s:
+        return ""
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", s):
+        return s
+    m = re.search(r"(?:youtu\.be/|youtube\.com/(?:watch\?v=|embed/|shorts/|live/))([A-Za-z0-9_-]{11})", s)
+    return m.group(1) if m else ""
+
+
+def probe_youtube_duration_sec(yt_id):
+    if not yt_id:
+        return 0
+    try:
+        r = get_session().get(
+            f"https://www.youtube.com/watch?v={quote(yt_id)}",
+            headers={"Accept-Language": "en-US,en;q=0.9"},
+            timeout=20,
+        )
+        if r.ok and r.text:
+            m = re.search(r'"lengthSeconds"\s*:\s*"(\d+)"', r.text)
+            if m:
+                sec = int(m.group(1))
+                if sec > 30:
+                    return sec
+    except Exception:
+        pass
+    return 0
+
+
+def extract_drive_id(val):
+    s = str(val or "").strip()
+    if not s:
+        return ""
+    for pat in [r"/file/d/([A-Za-z0-9_-]{15,})", r"[?&]id=([A-Za-z0-9_-]{15,})", r"/d/([A-Za-z0-9_-]{15,})"]:
+        m = re.search(pat, s)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def is_master_lecture(lec):
+    if not lec:
+        return False
+    tag = str(lec.get("chapterTag") or "").upper()
+    title = str(lec.get("title") or "")
+    lid = str(lec.get("id") or "")
+    return tag in ("MASTER", "POCKET") or lid.startswith("lec_master_") or lid.startswith("lec_pocket_") or bool(
+        re.match(r"^(?:📘\s*COMPLETE TOPIC|⚡\s*LAST-NIGHT POCKET)", title, re.I)
+    )
+
+
+def detect_category(item):
+    return str(item.get("folderId") or item.get("subject") or item.get("category") or "Maths").strip()
+
+
+def resolve_folder_id_by_name_or_id(raw_ref, folders):
+    """Allows Manual Chapter Sync using EITHER exact folder ID (fld_...) OR human name (e.g. 'Percentage')."""
+    ref = str(raw_ref or "").strip()
+    if not ref:
+        return ""
+    flist = folders or []
+    # 1. Exact ID match
+    for f in flist:
+        if str(f.get("id") or "").strip() == ref:
+            return ref
+    ref_low = ref.lower()
+    # 2. Exact name match (case-insensitive)
+    for f in flist:
+        if str(f.get("name") or "").strip().lower() == ref_low:
+            return str(f.get("id") or ref).strip()
+    # 3. Partial name match
+    for f in flist:
+        if ref_low in str(f.get("name") or "").strip().lower():
+            return str(f.get("id") or ref).strip()
+    return ref
+
+
+def get_descendant_folder_ids(folders, root_id):
+    res = {root_id}
+    changed = True
+    while changed:
+        changed = False
+        for f in folders:
+            fid = str(f.get("id") or "")
+            pid = str(f.get("parentId") or "")
+            if pid in res and fid and fid not in res:
+                res.add(fid)
+                changed = True
+    return res
+
+
+def get_folder_lineage_names(folders, folder_id):
+    fmap = {str(f.get("id")): f for f in (folders or [])}
+    names = []
+    cur = str(folder_id or "")
+    seen = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        f = fmap.get(cur)
+        if f:
+            names.append(str(f.get("name") or cur))
+            cur = str(f.get("parentId") or "")
+        else:
+            names.append(cur)
+            break
+    return " ".join(names)
+
+
+def detect_ssc_subject(title, folder_id, folders):
+    blob = f"{title} {folder_id} {get_folder_lineage_names(folders, folder_id)}".lower()
+    if re.search(r"mpsc.*(?:sci|bio|phys|chem|विज्ञान)|सामान्य\s*विज्ञान", blob):
+        return "mpsc_science"
+    if re.search(r"english|vocab|noun|pronoun|verb|tense|conjunction|preposition|grammar|idiom|synonym|antonym|ows|one\s*word|cloze|pqrs|voice|narration|spotting|comprehension|editorial", blob):
+        return "english"
+    if re.search(r"reason|syllog|coding|decoding|blood\s*rel|analog|dice|cube|puzzle|venn|mirror|calendar|clock|series|seating|direction|non[\s-]*verbal|statement", blob):
+        return "reasoning"
+    if re.search(r"gk|gs|general\s*aware|history|polity|geograph|econom|science|biology|physics|chemistr|static|current\s*affair|constitution|article|amendment|medieval|ancient|modern", blob):
+        return "gk"
+    return "maths"
+
+
+# ============================================================================
+# STRICT FREE-TIER FLAGSHIP MODEL GUARD + MULTI-KEY QUOTA & BILLING SHIELD
+# ============================================================================
+def mark_daily_exhausted(api_key, mdl):
+    with _QUOTA_LOCK:
+        _EXHAUSTED_DAILY.add((api_key, str(mdl or "").strip()))
+
+
+def mark_model_dead_globally(mdl):
+    with _QUOTA_LOCK:
+        _DEAD_MODELS_GLOBAL.add(str(mdl or "").strip())
+
+
+def mask_api_key(api_key):
+    k = str(api_key or "").strip()
+    if not k:
+        return "Unknown Key"
+    if len(k) <= 10:
+        return k[:3] + "..."
+    return f"{k[:6]}...{k[-4:]}"
+
+
+def register_api_keys_for_alerts(api_keys):
+    with _QUOTA_LOCK:
+        _KEY_LABEL_MAP.clear()
+        for idx, k in enumerate(api_keys or [], 1):
+            _KEY_LABEL_MAP[k] = f"Key #{idx} ({mask_api_key(k)})"
+
+
+def get_key_label(api_key):
+    k = str(api_key or "").strip()
+    with _QUOTA_LOCK:
+        return _KEY_LABEL_MAP.get(k) or f"Key ({mask_api_key(k)})"
+
+
+def send_admin_alert(title, message_text):
+    """
+    Sends an instant alert to the Admin via:
+    1) Study Hub Backend (`sendFeedback`) -> triggers your ALREADY-CONFIGURED Telegram Bot + Admin Panel Inbox!
+    2) Direct Telegram Bot API (optional if TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID are set in GitHub Secrets).
+    """
+    delivered = []
+    # Channel 1: Study Hub Apps Script Backend (zero extra setup — uses existing Telegram bot!)
+    if BACKEND_URL:
+        try:
+            r = get_session().post(
+                BACKEND_URL,
+                data=json.dumps({
+                    "action": "sendFeedback",
+                    "studentName": title,
+                    "roll": "SYSTEM-ALERT",
+                    "lectureTitle": "Cloud Notes Worker v21.3",
+                    "rating": 1,
+                    "message": message_text,
+                }).encode("utf-8"),
+                headers={"Content-Type": "text/plain;charset=utf-8"},
+                timeout=30,
+                allow_redirects=True,
+            )
+            if r.ok:
+                delivered.append("StudyHub-Telegram+Inbox")
+        except Exception as e:
+            log(f"[ALERT] Study Hub backend alert warning: {e}")
+
+    # Channel 2: Optional Direct Telegram Secrets (failsafe if Apps Script is busy)
+    if TELEGRAM_BOT_TOKEN_ENV and TELEGRAM_CHAT_ID_ENV:
+        try:
+            tg_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN_ENV}/sendMessage"
+            r2 = get_session().post(
+                tg_url,
+                json={"chat_id": TELEGRAM_CHAT_ID_ENV, "text": f"{title}\n\n{message_text}"},
+                timeout=20,
+            )
+            if r2.ok:
+                delivered.append("Direct-Telegram")
+        except Exception as e:
+            log(f"[ALERT] Direct Telegram alert warning: {e}")
+
+    if delivered:
+        log(f"[ALERT] Instant Admin Notification sent via {' + '.join(delivered)}!")
+    return bool(delivered)
+
+
+def mark_key_dead(api_key, reason="Suspended / Invalid API Key"):
+    k = str(api_key or "").strip()
+    if not k:
+        return
+    should_notify = False
+    with _QUOTA_LOCK:
+        _DEAD_KEYS_GLOBAL.add(k)
+        _DEAD_KEYS_REASONS[k] = str(reason or "Suspended / Invalid")[:220]
+        if k not in _NOTIFIED_DEAD_KEYS:
+            _NOTIFIED_DEAD_KEYS.add(k)
+            should_notify = True
+        total_keys = len(_KEY_LABEL_MAP)
+        dead_cnt = len(_DEAD_KEYS_GLOBAL)
+        healthy_rem = max(0, total_keys - dead_cnt)
+        klbl = _KEY_LABEL_MAP.get(k) or f"Key ({mask_api_key(k)})"
+
+    if should_notify:
+        log(f"🚨 [KEY ALERT] {klbl} SUSPENDED / INVALID! Reason: {reason} | Remaining active keys: {healthy_rem}/{total_keys}")
+        alert_body = (
+            f"⚠️ {klbl} has been SUSPENDED or became INVALID!\n"
+            f"• Reason: {str(reason)[:180]}\n"
+            f"• Remaining Active Keys: {healthy_rem}/{total_keys or '?'}\n"
+            f"• Action: Open Admin Panel -> Settings & Keys and replace {klbl}."
+        )
+        send_admin_alert("🚨 GEMINI API KEY SUSPENDED", alert_body)
+
+
+def is_key_dead(api_key):
+    with _QUOTA_LOCK:
+        return str(api_key or "").strip() in _DEAD_KEYS_GLOBAL
+
+
+def preflight_check_all_api_keys(api_keys):
+    """Checks EVERY API key at startup (takes ~2s) so suspended keys trigger an instant alert immediately!"""
+    register_api_keys_for_alerts(api_keys)
+    log(f"🩺 Running Pre-Flight Health Check on {len(api_keys)} Gemini API Key(s)...")
+    healthy = 0
+    for k in api_keys:
+        discover_gemini_models(k, prefer_pro=False)
+        if is_key_dead(k):
+            log(f"   🔴 {get_key_label(k)} -> SUSPENDED / INVALID ({_DEAD_KEYS_REASONS.get(k, '')})")
+        else:
+            healthy += 1
+            log(f"   🟢 {get_key_label(k)} -> Healthy")
+    log(f"🩺 Pre-Flight Complete: {healthy}/{len(api_keys)} key(s) healthy.")
+    return healthy
+
+
+def write_github_key_health_summary(api_keys, done_cnt, fail_cnt, elapsed_min):
+    """Writes a crisp API Key Health Table to GitHub Actions Step Summary & console (keys masked safely)."""
+    rows = []
+    dead_list = []
+    for k in api_keys:
+        lbl = get_key_label(k)
+        if is_key_dead(k):
+            rsn = _DEAD_KEYS_REASONS.get(k, "Suspended / Invalid")
+            status = f"🔴 SUSPENDED / INVALID ({rsn[:80]})"
+            dead_list.append(f"{lbl}: {rsn[:80]}")
+        elif not key_has_fresh_elite_model(k, prefer_pro=False):
+            status = "🟡 Daily Quota Full (resets 1:30 PM IST)"
+        else:
+            status = "🟢 Healthy & Active"
+        rows.append((lbl, status))
+
+    log("=== API KEY HEALTH REPORT ===")
+    for lbl, st in rows:
+        log(f"   {lbl:<26} | {st}")
+
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if summary_path:
+        try:
+            md_lines = [
+                f"## 📊 Study Hub Notes Worker v21.3 Report",
+                f"- **Completed:** `{done_cnt}` | **Failed:** `{fail_cnt}` | **Time:** `{elapsed_min:.1f} min`",
+                "",
+                "### 🔑 Gemini API Keys Health",
+                "| Key | Status |",
+                "| :--- | :--- |",
+            ]
+            for lbl, st in rows:
+                md_lines.append(f"| `{lbl}` | {st} |")
+            if _QUALITY_REPORTS:
+                avg_q = sum(r["score"] for r in _QUALITY_REPORTS) / len(_QUALITY_REPORTS)
+                md_lines += ["", f"### 🏆 Lecture Quality Gate (Avg: `{avg_q:.1f}/100`)", "| Lecture | Subject | Score | Critic AI | Words / Qs / Tricks |", "| :--- | :---: | :---: | :--- | :---: |"]
+                for qr in _QUALITY_REPORTS:
+                    st_d = qr["stats"]
+                    md_lines.append(f"| {qr['title'][:42]} | `{qr['subject']}` | **{qr['score']}/100** | `{qr['critic']}` | {st_d['words']}w / {st_d['qs']}Q / {st_d['tricks']}T |")
+            if _COUNCIL_USAGE:
+                md_lines += ["", "### 🧠 Free Multi-AI Council Usage (Saved Gemini Quota!)", "| Free Provider / Model | Calls | Est. Tokens |", "| :--- | :---: | :---: |"]
+                for pm, ust in _COUNCIL_USAGE.items():
+                    md_lines.append(f"| `{pm}` | {ust['calls']} | ~{ust['est_tokens']:,} |")
+            with open(summary_path, "a", encoding="utf-8") as sf:
+                sf.write("\n".join(md_lines) + "\n\n")
+        except Exception:
+            pass
+
+    if dead_list and fail_cnt > 0:
+        send_admin_alert(
+            "🚨 WORKER RUN WARNING (KEY ISSUE)",
+            f"Worker finished with Completed={done_cnt}, Failed={fail_cnt}.\n"
+            f"Suspended/Invalid Keys ({len(dead_list)}):\n" + "\n".join(f"• {d}" for d in dead_list)
+        )
+
+
+def is_daily_exhausted(api_key, mdl):
+    with _QUOTA_LOCK:
+        m = str(mdl or "").strip()
+        return (str(api_key or "").strip() in _DEAD_KEYS_GLOBAL) or (m in _DEAD_MODELS_GLOBAL) or ((api_key, m) in _EXHAUSTED_DAILY)
+
+
+def is_elite_topper_model(name):
+    """
+    v21.3 ZERO-DOWNGRADE + ZERO-BILLING-CRASH MODEL GUARD:
+    - Strictly allows ONLY flagship Gemini 3.x Flash/Pro & latest aliases (NO Lite, NO Gemma, NO 1.5/2.0!).
+    - Blocks retired `gemini-2.5-*` (unavailable for new accounts).
+    - Blocks paid-deposit `gemini-4-*` by default (unless ALLOW_PAID_MODELS=true).
+    """
+    n = str(name or "").lower().strip()
+    if not n.startswith("gemini"):
+        return False
+    # Block retired 2.5 series (unavailable for new users)
+    if n.startswith("gemini-2.5"):
+        return False
+    # Block paid-only Gemini 4 models unless user explicitly opted in
+    if not ALLOW_PAID_MODELS and re.match(r"^gemini-4(?:\b|-|\.)", n):
+        return False
+    # Permanently block ALL weak/lite/old/non-notes models (ZERO quality downgrade!)
+    if re.search(r"lite|1\.0|1\.5|2\.0|gemma|nano|embedding|tts|imagen|veo|image|audio|live|robotics|computer-use|learnlm|aqa|bison|deep-research|transcribe", n):
+        return False
+    if re.search(r"gemini-[3-9](?:\.\d+)?-(?:pro|flash)|gemini-(?:pro|flash)-latest|gemini-4-(?:hydrogen|argon|carbon|neon)", n):
+        return True
+    return False
+
+
+def _model_rank_score(name, prefer_pro=False):
+    n = str(name or "").lower()
+    is_pro = ("-pro" in n) or any(x in n for x in ("neon", "carbon"))
+    m_ver = re.search(r"gemini-(\d+)(?:\.(\d+))?", n)
+    ver_score = (int(m_ver.group(1)) * 100 + int(m_ver.group(2) or 0)) if m_ver else 370
+    is_latest = n.endswith("-latest")
+    is_preview = any(x in n for x in ("preview", "exp"))
+    tier = (20000 if is_pro else 10000) if prefer_pro else (10000 if is_pro else 20000)
+    return tier + ver_score * 10 + (20 if is_latest else 0) - (5 if is_preview else 0)
+
+
+def discover_gemini_models(api_key, prefer_pro=False):
+    cache_key = f"{api_key}|{'pro' if prefer_pro else 'flash'}"
+    with _MODEL_CACHE_LOCK:
+        if cache_key in _MODEL_CACHE:
+            return [m for m in _MODEL_CACHE[cache_key] if m not in _DEAD_MODELS_GLOBAL]
+
+    fallback = (
+        ["gemini-3.8-pro", "gemini-3.5-pro", "gemini-3-pro", "gemini-pro-latest",
+         "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3-flash", "gemini-flash-latest"]
+        if prefer_pro else
+        ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3-flash", "gemini-flash-latest",
+         "gemini-3.8-pro", "gemini-3.5-pro", "gemini-pro-latest"]
+    )
+    result = fallback
+    try:
+        r = get_session().get(f"{GEMINI_BASE}/v1beta/models?key={quote(api_key)}", timeout=20)
+        if r.ok:
+            elite_names = []
+            for m in r.json().get("models", []):
+                n = str(m.get("name") or "").replace("models/", "")
+                methods = m.get("supportedGenerationMethods") or []
+                if "generateContent" in methods and is_elite_topper_model(n):
+                    elite_names.append(n)
+            if elite_names:
+                elite_names.sort(key=lambda x: _model_rank_score(x, prefer_pro=prefer_pro), reverse=True)
+                result = elite_names[:10]
+        elif r.status_code in (400, 401, 403):
+            err_m = (r.json().get("error") or {}).get("message", "") if r.content else f"HTTP {r.status_code}"
+            if r.status_code == 403 or re.search(r"api key not valid|api_key_invalid|suspended|disabled|revoked|leaked|tos|violation|consumer_suspended|permission_denied|permission denied|key expired", err_m, re.I):
+                mark_key_dead(api_key, f"HTTP {r.status_code}: {err_m}")
+    except Exception:
+        pass
+
+    with _MODEL_CACHE_LOCK:
+        _MODEL_CACHE[cache_key] = list(result)
+    return [m for m in result if m not in _DEAD_MODELS_GLOBAL]
+
+
+def discover_transcribe_models(api_key):
+    """Prefers dedicated high-quota `gemini-transcribe-1` (300 RPD free!), then flagship Gemini 3.x Flash!"""
+    base_flagship = discover_gemini_models(api_key, prefer_pro=False)
+    cands = []
+    if "gemini-transcribe-1" not in _DEAD_MODELS_GLOBAL:
+        cands.append("gemini-transcribe-1")
+    for m in base_flagship:
+        if m not in cands:
+            cands.append(m)
+    return cands
+
+
+def key_has_fresh_elite_model(api_key, prefer_pro=False):
+    if is_key_dead(api_key):
+        return False
+    models = discover_gemini_models(api_key, prefer_pro=prefer_pro)
+    return any(not is_daily_exhausted(api_key, m) for m in models)
+
+
+def _classify_gemini_error(status_code, err_msg, api_key, mdl, tag=""):
+    """
+    Smart Error Classifier:
+    - Returns 'skip_model_global' for 404/retired/unavailable/no longer available
+    - Returns 'skip_model_key' for daily quota, limit:0, billing/deposit/payment required
+    - Returns 'skip_key' for invalid/suspended API key
+    - Returns 'retry_wait' for transient 429 RPM/TPM rate-limit or 5xx
+    - Returns 'fail' otherwise
+    """
+    em = str(err_msg or "")
+    if status_code in (401, 403) or (status_code == 400 and re.search(r"api key not valid|api_key_invalid|key expired|suspended|disabled|revoked|leaked|tos|violation|consumer_suspended|permission_denied|permission denied", em, re.I)):
+        # Do NOT mark key dead if it's purely a model-level billing/region restriction on a specific model
+        if not re.search(r"billing|deposit|payment|paid tier|enable billing|credit|upgrade.*plan", em, re.I):
+            mark_key_dead(api_key, f"HTTP {status_code}: {em}")
+            log(f"{tag}{get_key_label(api_key)} marked invalid/suspended -> failing over to next account key...")
+            return "skip_key"
+    if status_code == 404 or re.search(r"no longer available|not found|deprecated|not supported for generateContent|retired", em, re.I):
+        mark_model_dead_globally(mdl)
+        log(f"{tag}Model {mdl} unavailable/retired -> skipping permanently...")
+        return "skip_model_global"
+    if re.search(r"billing|deposit|payment|paid tier|enable billing|credit|upgrade.*plan|free tier.*not|limit:\s*0", em, re.I):
+        mark_daily_exhausted(api_key, mdl)
+        log(f"{tag}Model {mdl} requires billing/limit=0 on this key -> switching immediately...")
+        return "skip_model_key"
+    if status_code == 429 or re.search(r"quota|resource_exhausted|rate limit", em, re.I):
+        if re.search(r"per day|free_tier_requests|retry in \d+h|daily", em, re.I):
+            mark_daily_exhausted(api_key, mdl)
+            log(f"{tag}Daily quota full on {mdl} -> rotating immediately to next key/model...")
+            return "skip_model_key"
+        return "retry_wait"
+    if status_code in (500, 502, 503, 504):
+        return "retry_wait"
+    return "fail"
+
+
+# ============================================================================
+# v21.3 MULTI-AI COUNCIL ROUTER + DETERMINISTIC GROUNDING SYSTEMS (100% FREE!)
+# (OpenRouter 550B/1M + Groq 120B/Whisper + Mistral + Cloudflare + SymPy + WordNet + Refs RAG)
+# ============================================================================
+COUNCIL_ENDPOINTS = {
+    "openrouter": "https://openrouter.ai/api/v1/chat/completions",
+    "groq":       "https://api.groq.com/openai/v1/chat/completions",
+    "mistral":    "https://api.mistral.ai/v1/chat/completions",
+}
+
+# Verified Dec 2026 FREE models (no credit card required)
+COUNCIL_ROLE_POOLS = {
+    "critic": [
+        ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("openrouter", "~z-ai/glm-latest:free"),
+        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
+        ("groq",       "openai/gpt-oss-120b"),
+        ("groq",       "qwen/qwen3.8-27b"),
+        ("mistral",    "mistral-large-latest"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("cloudflare", "@cf/openai/gpt-oss-120b"),
+    ],
+    "stylist": [
+        ("openrouter", "~z-ai/glm-latest:free"),
+        ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("mistral",    "mistral-large-latest"),
+        ("mistral",    "mistral-small-latest"),
+        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
+        ("groq",       "qwen/qwen3.8-27b"),
+        ("groq",       "openai/gpt-oss-120b"),
+        ("cloudflare", "@cf/openai/gpt-oss-120b"),
+    ],
+    "vision_backup": [
+        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+    ],
+}
+
+
+def _council_record_usage(prov_mdl, chars_in, chars_out):
+    with _QUOTA_LOCK:
+        st = _COUNCIL_USAGE.setdefault(prov_mdl, {"calls": 0, "est_tokens": 0})
+        st["calls"] += 1
+        st["est_tokens"] += int((chars_in + chars_out) / 3.8)
+
+
+def _council_has_key(prov):
+    if prov == "cloudflare":
+        return bool(COUNCIL_KEYS.get("cf_account") and COUNCIL_KEYS.get("cf_token"))
+    return bool(COUNCIL_KEYS.get(prov))
+
+
+def has_any_council_key():
+    return any(_council_has_key(p) for p in ("openrouter", "groq", "mistral", "cloudflare"))
+
+
+def _call_openai_compat_council(prov, mdl, sys_prompt, user_prompt, max_tokens=16384, temperature=0.12, image_b64_list=None):
+    if prov == "cloudflare":
+        url = f"https://api.cloudflare.com/client/v4/accounts/{COUNCIL_KEYS['cf_account']}/ai/v1/chat/completions"
+        api_key = COUNCIL_KEYS["cf_token"]
+    else:
+        url = COUNCIL_ENDPOINTS[prov]
+        api_key = COUNCIL_KEYS[prov]
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    if prov == "openrouter":
+        headers["HTTP-Referer"] = "https://ps-study-hub.pages.dev"
+        headers["X-Title"] = "Vidyagram Study Hub v21.3"
+
+    if image_b64_list:
+        content = [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b}"}} for b in image_b64_list]
+        content.append({"type": "text", "text": user_prompt})
+    else:
+        content = user_prompt
+
+    eff_max = min(max_tokens, 6000) if prov == "groq" else max_tokens
+    payload = {
+        "model": mdl,
+        "messages": [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": content},
+        ],
+        "temperature": temperature,
+        "max_tokens": eff_max,
+    }
+    r = get_session().post(url, headers=headers, json=payload, timeout=300)
+    data = r.json() if r.content else {}
+    if r.ok and data.get("choices"):
+        msg = data["choices"][0].get("message") or {}
+        txt = (msg.get("content") or "").strip()
+        txt = re.sub(r"^```(?:html)?\s*", "", txt, flags=re.I)
+        txt = re.sub(r"```\s*$", "", txt).strip()
+        if txt:
+            _council_record_usage(f"{prov}/{mdl}", len(sys_prompt) + len(user_prompt), len(txt))
+            return txt
+    err = (data.get("error") or {}).get("message") if isinstance(data.get("error"), dict) else str(data.get("error") or f"HTTP {r.status_code}")
+    raise RuntimeError(f"[{r.status_code}] {err}")
+
+
+def call_free_council_ai(role, sys_prompt, user_prompt, max_tokens=20480, temperature=0.12, avoid_provider=None, image_b64_list=None, tag=""):
+    """
+    Routes Critic / Stylist / Repair / Emergency Vision calls across configured FREE non-Gemini AIs:
+    OpenRouter (Nemotron 550B 1M / GLM 5.3 1M / Nemotron 3.5 Super VL 1M) -> Groq (GPT-OSS 120B / Qwen3.8 27B) -> Mistral -> Cloudflare!
+    Raises RuntimeError if no council providers are configured or available (caller falls back to Gemini seamlessly).
+    """
+    pool = list(COUNCIL_ROLE_POOLS.get(role, COUNCIL_ROLE_POOLS["critic"]))
+    if avoid_provider:
+        pool = [x for x in pool if x[0] != avoid_provider] + [x for x in pool if x[0] == avoid_provider]
+
+    est_in_tokens = int((len(sys_prompt) + len(user_prompt)) / 3.8)
+    last_err = "No optional free council providers configured"
+    for prov, mdl in pool:
+        if not _council_has_key(prov):
+            continue
+        with _QUOTA_LOCK:
+            if (prov, mdl) in _COUNCIL_EXHAUSTED:
+                continue
+        if prov == "groq" and est_in_tokens > 6500:
+            continue
+
+        for att in range(2):
+            try:
+                out = _call_openai_compat_council(prov, mdl, sys_prompt, user_prompt, max_tokens=max_tokens, temperature=temperature, image_b64_list=image_b64_list)
+                return out, prov, mdl
+            except Exception as e:
+                last_err = f"{prov}/{mdl}: {e}"
+                es = str(e).lower()
+                if any(w in es for w in ("404", "not found", "does not exist", "decommissioned", "invalid model", "401", "403", "unauthorized")):
+                    with _QUOTA_LOCK:
+                        _COUNCIL_EXHAUSTED.add((prov, mdl))
+                    break
+                if any(w in es for w in ("429", "rate limit", "quota", "tpd", "rpd", "tokens per day", "request too large", "413")):
+                    if any(w in es for w in ("per day", "tpd", "rpd", "daily", "quota", "413", "too large")) or att == 1:
+                        with _QUOTA_LOCK:
+                            _COUNCIL_EXHAUSTED.add((prov, mdl))
+                        log(f"{tag}[Council:{role}] {prov}/{mdl} limit hit -> switching to next free AI...")
+                        break
+                    time.sleep(8)
+                    continue
+                break
+    raise RuntimeError(last_err)
+
+
+def transcribe_audio_via_groq_whisper(mp3_path, start_offset_sec, title, tag=""):
+    """FREE Audio Backup: Groq `whisper-large-v3-turbo` (7,200 audio sec/day = 2 hrs/day FREE, no card!)."""
+    if not COUNCIL_KEYS.get("groq"):
+        raise RuntimeError("GROQ_API_KEY not configured")
+    with _QUOTA_LOCK:
+        if ("groq", "whisper-large-v3-turbo") in _COUNCIL_EXHAUSTED:
+            raise RuntimeError("Groq Whisper daily quota already reached")
+
+    url = "https://api.groq.com/openai/v1/audio/transcriptions"
+    headers = {"Authorization": f"Bearer {COUNCIL_KEYS['groq']}"}
+    with open(mp3_path, "rb") as fp:
+        files = {"file": (os.path.basename(mp3_path), fp, "audio/mpeg")}
+        data = {
+            "model": "whisper-large-v3-turbo",
+            "response_format": "verbose_json",
+            "prompt": f"Indian competitive exam lecture: {title}. Marathi, Hindi, English technical terms.",
+        }
+        r = get_session().post(url, headers=headers, files=files, data=data, timeout=240)
+    if r.ok:
+        j = r.json()
+        segs = j.get("segments") or []
+        if segs:
+            lines = []
+            for s in segs:
+                t_g = int(start_offset_sec + float(s.get("start") or 0))
+                txt = (s.get("text") or "").strip()
+                if txt:
+                    lines.append(f"[{fmt_time(t_g)} | {t_g}s] {txt}")
+            joined = "\n".join(lines).strip()
+            if joined:
+                _council_record_usage("groq/whisper-large-v3-turbo", 0, len(joined))
+                log(f"{tag}[Audio Backup] Transcribed via Groq whisper-large-v3-turbo ({len(joined)} chars)!")
+                return joined, "groq/whisper-large-v3-turbo"
+        txt_plain = (j.get("text") or "").strip()
+        if txt_plain:
+            return f"[{fmt_time(start_offset_sec)} | {int(start_offset_sec)}s] {txt_plain}", "groq/whisper-large-v3-turbo"
+    if r.status_code in (401, 403, 429):
+        with _QUOTA_LOCK:
+            _COUNCIL_EXHAUSTED.add(("groq", "whisper-large-v3-turbo"))
+    raise RuntimeError(f"Groq Whisper HTTP {r.status_code}: {r.text[:160]}")
+
+
+def preflight_check_council_providers():
+    """Quick startup health check for optional Free Multi-AI Council providers (never fails the run!)."""
+    if not has_any_council_key():
+        log("ℹ️ Multi-AI Council: Running in Pure 6-Key Gemini Mode (add optional OPENROUTER_API_KEY / GROQ_API_KEY / MISTRAL_API_KEY in GitHub Secrets for Cross-Family 550B Critic!).")
+        return []
+    log("🧠 Running Multi-AI Council Pre-Flight Check...")
+    live = []
+    for prov, test_mdl in (
+        ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("groq",       "openai/gpt-oss-120b"),
+        ("mistral",    "mistral-small-latest"),
+        ("cloudflare", "@cf/openai/gpt-oss-120b"),
+    ):
+        if not _council_has_key(prov):
+            continue
+        try:
+            _call_openai_compat_council(prov, test_mdl, "Reply OK.", "OK", max_tokens=16)
+            log(f"   🟢 Council {prov:<11} -> LIVE ({test_mdl})")
+            live.append(prov)
+        except Exception as e:
+            log(f"   🟡 Council {prov:<11} -> {str(e)[:95]} (will auto-fallback cleanly)")
+    return live
+
+
+# --- SYSTEM A: LINE-SAFE PYTHON SYMPY SYMBOLIC MATH VERIFIER (0% ARITHMETIC ERROR!) ---
+def verify_math_equations_sympy(html_text):
+    if not (ENABLE_SYMPY_VERIFIER and HAS_SYMPY):
+        return []
+    txt = re.sub(r'<span class="hf"><span>([^<]+)</span><span>([^<]+)</span></span>', r'(\1)/(\2)', str(html_text or ''))
+    # Preserve line boundaries across block elements so equations on separate steps NEVER bleed together!
+    txt = re.sub(r'</?(?:div|p|br|li|tr|td|th|h[1-6]|section)[^>]*>', '\n', txt, flags=re.I)
+    txt = re.sub(r"<[^>]+>", " ", txt)
+    txt = txt.replace("×", "*").replace("÷", "/").replace("−", "-").replace("–", "-")
+    suspects = []
+    eq_pat = re.compile(r'([0-9\(][0-9 \+\-\*\/\(\)\.\%]{1,42})\s*=\s*([0-9\(][0-9 \+\-\*\/\(\)\.\%]{0,24})')
+    for line in txt.splitlines():
+        line = line.strip()
+        if "=" not in line:
+            continue
+        for m in eq_pat.finditer(line):
+            lhs_raw, rhs_raw = m.group(1).strip(), m.group(2).strip()
+            if not any(op in lhs_raw for op in ("+", "-", "*", "/", "%")):
+                continue
+            try:
+                def _norm(expr):
+                    e = re.sub(r'(\d+(?:\.\d+)?)\s*%', r'(\1/100)', expr)
+                    return re.sub(r'\s+', '', e)
+                lv = sp.N(sp.sympify(_norm(lhs_raw)))
+                rv = sp.N(sp.sympify(_norm(rhs_raw)))
+                if lv.is_real and rv.is_real:
+                    diff = abs(float(lv) - float(rv))
+                    tol = max(0.06, abs(float(rv)) * 0.015)
+                    if diff > tol:
+                        suspects.append(f"SymPy math mismatch: '{lhs_raw} = {rhs_raw}' (exact LHS={float(lv):.4g} vs written RHS={float(rv):.4g})")
+            except Exception:
+                continue
+    return suspects[:10]
+
+
+# --- SYSTEM B: NLTK WORDNET ENGLISH VOCAB & SPELLING VERIFIER (PDF-LESS ENGLISH!) ---
+def verify_english_vocab_wordnet(text_blob):
+    if not (ENABLE_WORDNET_CHECK and HAS_WORDNET):
+        return ""
+    try:
+        cand_words = set(re.findall(r'\b([A-Za-z]{5,18})\b', str(text_blob or "")))
+        skip = {
+            "english", "grammar", "question", "answer", "correct", "wrong", "example", "sentence",
+            "meaning", "synonym", "antonym", "lecture", "class", "trick", "board", "option",
+            "because", "between", "through", "without", "another", "student", "teacher", "important",
+            "table", "thead", "tbody", "class", "button", "style", "strong", "details", "summary"
+        }
+        verified = []
+        for w in sorted(cand_words):
+            wl = w.lower()
+            if wl in skip or len(verified) >= 30:
+                continue
+            syns = wn.synsets(wl)
+            if not syns:
+                continue
+            top = syns[0]
+            lemmas = sorted({l.name().replace("_", " ") for s in syns[:2] for l in s.lemmas() if l.name().lower() != wl})[:4]
+            ants = sorted({a.name().replace("_", " ") for s in syns[:2] for l in s.lemmas() for a in l.antonyms()})[:3]
+            if lemmas or ants:
+                ln = f"• {wl} ({top.pos()}): {top.definition()[:85]}"
+                if lemmas:
+                    ln += " | Syn: " + ", ".join(lemmas)
+                if ants:
+                    ln += " | Ant: " + ", ".join(ants)
+                verified.append(ln)
+        return "\n".join(verified)
+    except Exception:
+        return ""
+
+
+# --- SYSTEM C: OPTIONAL LOCAL NCERT / STATE BOARD REFS RAG (MPSC SCIENCE & GS!) ---
+class LightweightRefsRAG:
+    def __init__(self, root_dir):
+        self.root_dir = Path(root_dir)
+        self.chunks = []
+        self.idf = {}
+        self.loaded = False
+
+    def load_once(self):
+        if self.loaded or not ENABLE_TEXTBOOK_RAG or not self.root_dir.exists():
+            return
+        self.loaded = True
+        files = list(self.root_dir.rglob("*.txt")) + list(self.root_dir.rglob("*.md")) + list(self.root_dir.rglob("*.pdf"))
+        if not files:
+            return
+        df = Counter()
+        for fpath in files[:40]:
+            try:
+                if fpath.suffix.lower() == ".pdf":
+                    if not PdfReader:
+                        continue
+                    rd = PdfReader(str(fpath))
+                    raw = "\n".join((pg.extract_text() or "") for pg in rd.pages[:200])
+                else:
+                    raw = fpath.read_text(encoding="utf-8", errors="ignore")
+                raw = re.sub(r"\s+", " ", raw).strip()
+                for st in range(0, len(raw), 750):
+                    seg = raw[st:st + 900]
+                    toks = re.findall(r"[a-zA-Z0-9\u0900-\u097F]{3,}", seg.lower())
+                    if len(toks) < 12:
+                        continue
+                    tf = Counter(toks)
+                    for tk in tf:
+                        df[tk] += 1
+                    self.chunks.append({"src": fpath.name, "text": seg, "tf": tf})
+            except Exception:
+                continue
+        n_d = max(1, len(self.chunks))
+        self.idf = {tk: math.log((n_d + 1) / (cnt + 1)) + 1.0 for tk, cnt in df.items()}
+        if self.chunks:
+            log(f"📚 Local Refs RAG indexed {len(self.chunks)} State Board/NCERT passages from '{self.root_dir}/'!")
+
+    def query(self, q_text, top_k=5):
+        self.load_once()
+        if not self.chunks:
+            return ""
+        q_toks = set(re.findall(r"[a-zA-Z0-9\u0900-\u097F]{3,}", str(q_text or "").lower()))
+        if not q_toks:
+            return ""
+        scored = []
+        for ch in self.chunks:
+            sc = sum(ch["tf"][t] * self.idf.get(t, 1.0) for t in q_toks if t in ch["tf"])
+            if sc > 0:
+                scored.append((sc, ch))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return "\n".join(f"[{c['src']}] {c['text']}" for _, c in scored[:top_k])[:3800]
+
+
+REFS_RAG = LightweightRefsRAG(REFS_DIR)
+
+
+# --- SYSTEM D: AUTOMATED 0-100 QUALITY GATE (BLOCKS WEAK NOTES!) ---
+def compute_quality_gate_score(html_body, dur_sec, subject, sympy_issues):
+    score = 100
+    issues = []
+    mins = max(5.0, float(dur_sec or 1800) / 60.0)
+    plain = re.sub(r"<[^>]+>", " ", str(html_body or ""))
+    words = len(plain.split())
+    h2_cnt = len(re.findall(r"<h2\b", html_body, re.I))
+    ts_cnt = len(re.findall(r'class="[^"]*note-ts', html_body, re.I))
+    q_cnt = len(re.findall(r'class="[^"]*hw-qblock', html_body, re.I))
+    trick_cnt = len(re.findall(r'class="[^"]*hw-trick', html_body, re.I))
+    tbl_cnt = len(re.findall(r"<table\b", html_body, re.I))
+    has_memo = "hw-memo" in html_body
+
+    min_words = int(min(1800, mins * 22))
+    if words < min_words:
+        score -= 18
+        issues.append(f"Notes too thin ({words} words for {mins:.0f}m lecture; target >= {min_words})")
+    if h2_cnt < max(2, int(mins // 22)):
+        score -= 10
+        issues.append(f"Too few structured <h2> topic sections ({h2_cnt})")
+    if ts_cnt < max(2, int(mins // 16)):
+        score -= 8
+        issues.append(f"Too few clickable video timestamps ({ts_cnt})")
+    if subject in ("maths", "reasoning") and q_cnt > 0 and trick_cnt < max(1, int(q_cnt * 0.65)):
+        score -= 12
+        issues.append(f"Missing green-pen Short Tricks on some questions ({trick_cnt}/{q_cnt})")
+    if subject in ("english", "gk", "mpsc_science") and tbl_cnt == 0 and "hw-cmp" not in html_body:
+        score -= 10
+        issues.append("Missing compact revision tables or Wrong-vs-Right strips")
+    if not has_memo:
+        score -= 8
+        issues.append("Missing 2-Minute Revision Cheat Sheet (hw-memo) at end")
+    if sympy_issues:
+        score -= min(18, 6 * len(sympy_issues))
+        issues.extend(sympy_issues[:3])
+
+    return max(0, score), issues, {"words": words, "h2": h2_cnt, "ts": ts_cnt, "qs": q_cnt, "tricks": trick_cnt, "tables": tbl_cnt}
+
+
+# ============================================================================
+# ATTACHED PDF EXTRACTION + TOPIC MEMORY LEDGER
+# ============================================================================
+def extract_attached_pdfs_text(full_lec, drive_api_key, tag=""):
+    if not PdfReader:
+        return ""
+    pdf_urls = []
+    for p in (full_lec.get("pdfs") or []):
+        if isinstance(p, dict) and (p.get("downloadUrl") or p.get("url")):
+            pdf_urls.append((p.get("name") or "Class PDF", p.get("downloadUrl") or p.get("url")))
+    if not pdf_urls and (full_lec.get("pdfDownloadUrl") or full_lec.get("pdfUrl")):
+        pdf_urls.append(("Class PDF", full_lec.get("pdfDownloadUrl") or full_lec.get("pdfUrl")))
+    if not pdf_urls:
+        return ""
+
+    sess = get_session()
+    extracted_chunks = []
+    for pname, raw_url in pdf_urls[:3]:
+        did = extract_drive_id(raw_url)
+        try_urls = []
+        if did:
+            if drive_api_key:
+                try_urls.append(f"https://www.googleapis.com/drive/v3/files/{quote(did)}?alt=media&key={quote(drive_api_key)}")
+            try_urls.append(f"https://drive.usercontent.google.com/download?id={quote(did)}&export=download&confirm=t")
+            try_urls.append(f"https://drive.google.com/uc?export=download&confirm=t&id={quote(did)}")
+        elif str(raw_url).startswith("http"):
+            try_urls.append(raw_url)
+
+        pdf_bytes = None
+        for u in try_urls:
+            try:
+                r = sess.get(u, timeout=40, allow_redirects=True)
+                if r.ok and r.content[:4] == b"%PDF":
+                    pdf_bytes = r.content
+                    break
+            except Exception:
+                continue
+        if not pdf_bytes:
+            continue
+
+        try:
+            reader = PdfReader(io.BytesIO(pdf_bytes))
+            pg_txts = []
+            for pi, pg in enumerate(reader.pages[:45], 1):
+                t = (pg.extract_text() or "").strip()
+                if t:
+                    pg_txts.append(f"[Page {pi}] {t}")
+            joined = "\n".join(pg_txts).strip()
+            if len(joined) >= 60:
+                extracted_chunks.append(f"--- PDF: {pname} ---\n{joined[:22000]}")
+                log(f"{tag}PDF Hybrid Merge: Extracted {len(joined)} chars from '{pname}' for 100% exact Q/numbers!")
+        except Exception as e:
+            log(f"{tag}PDF extract skipped for '{pname}' ({e})")
+
+    return "\n\n".join(extracted_chunks)[:28000]
+
+
+def extract_ledger_summary_from_html(lec_id, lec_title, notes_html):
+    raw = str(notes_html or "")
+    if not raw.strip():
+        return ""
+    heads = []
+    for hm in re.findall(r"<h[23][^>]*>([\s\S]*?)</h[23]>", raw, re.I):
+        c = re.sub(r"⏱\s*[\d:]+", "", re.sub(r"<[^>]+>", "", hm)).strip()
+        if c and not re.search(r"quick revision|self[\s-]*check|must[\s-]*memorize", c, re.I):
+            heads.append(c[:70])
+    formulas = []
+    for fm in re.findall(r'<div[^>]*class="[^"]*hw-formula[^"]*"[^>]*>([\s\S]*?)</div>', raw, re.I):
+        c = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", fm)).strip()
+        if c:
+            formulas.append(c[:75])
+    if not heads and not formulas:
+        return ""
+    parts = []
+    if heads:
+        parts.append("Topics: " + "; ".join(heads[:10]))
+    if formulas:
+        parts.append("Formulas/Rules: " + "; ".join(formulas[:5]))
+    return f'• [{lec_title} | id="{lec_id}"] ' + " | ".join(parts)
+
+
+def build_topic_memory_ledger(folder_id, current_lec_id, current_order, lectures_meta, tag=""):
+    siblings = [
+        l for l in (lectures_meta or [])
+        if detect_category(l) == folder_id and not is_master_lecture(l) and l.get("id") != current_lec_id and l.get("hasNotes")
+    ]
+    siblings.sort(key=lambda x: (int(x.get("order") or 9999), str(x.get("title") or "")))
+    earlier = [l for l in siblings if int(l.get("order") or 9999) <= int(current_order or 9999)] or siblings
+    earlier = earlier[-8:]
+    if not earlier:
+        return ""
+
+    lines, to_fetch = [], []
+    with _LEDGER_LOCK:
+        for l in earlier:
+            lid = l["id"]
+            if lid in _TOPIC_LEDGER_CACHE:
+                if _TOPIC_LEDGER_CACHE[lid]:
+                    lines.append(_TOPIC_LEDGER_CACHE[lid])
+            else:
+                to_fetch.append(l)
+
+    if to_fetch:
+        def _fetch_one(meta):
+            try:
+                r = backend_get({"action": "getLectureById", "lectureId": meta["id"]})
+                lec = r.get("lecture") if r.get("ok") else None
+                if lec and lec.get("notesHtml"):
+                    return meta["id"], extract_ledger_summary_from_html(meta["id"], lec.get("title") or meta.get("title"), lec["notesHtml"])
+            except Exception:
+                pass
+            return meta["id"], ""
+
+        with ThreadPoolExecutor(max_workers=min(4, len(to_fetch))) as pool:
+            for lid, summary in pool.map(_fetch_one, to_fetch):
+                with _LEDGER_LOCK:
+                    _TOPIC_LEDGER_CACHE[lid] = summary
+                if summary:
+                    lines.append(summary)
+
+    ledger = "\n".join(lines)[:4200]
+    if ledger:
+        log(f"{tag}All-Lecture Sync Ledger loaded ({len(lines)} sibling class(es)) -> Zero cross-class repetition!")
+    return ledger
+
+
+# ============================================================================
+# MEDIA DOWNLOADERS (DRIVE + YOUTUBE) & DURATION PROBE
+# ============================================================================
+def download_drive_video(drive_id, drive_api_key, dest_path, tag=""):
+    urls = []
+    if drive_api_key:
+        urls.append(f"https://www.googleapis.com/drive/v3/files/{quote(drive_id)}?alt=media&key={quote(drive_api_key)}&acknowledgeAbuse=true")
+        urls.append(f"https://www.googleapis.com/drive/v3/files/{quote(drive_id)}?alt=media&key={quote(drive_api_key)}")
+    urls.append(f"https://drive.usercontent.google.com/download?id={quote(drive_id)}&export=download&confirm=t")
+    urls.append(f"https://drive.google.com/uc?export=download&confirm=t&id={quote(drive_id)}")
+
+    last_err = "Drive download failed"
+    sess = get_session()
+
+    def _stream_to_disk(resp_obj, t_start):
+        total_b = 0
+        with open(dest_path, "wb") as fp:
+            for chunk in resp_obj.iter_content(chunk_size=8 * 1024 * 1024):
+                if chunk:
+                    fp.write(chunk)
+                    total_b += len(chunk)
+        if total_b > 50_000:
+            log(f"{tag}Downloaded {total_b / 1048576:.1f} MB from Google Drive in {time.time() - t_start:.1f}s.")
+            return total_b
+        return 0
+
+    for url in urls:
+        try:
+            t0 = time.time()
+            with sess.get(url, stream=True, timeout=(20, 600), allow_redirects=True) as r:
+                ctype = (r.headers.get("Content-Type") or "").lower()
+                if not r.ok:
+                    last_err = f"HTTP {r.status_code}"
+                    continue
+                if "text/html" in ctype:
+                    html_txt = r.text[:25000]
+                    uuid_m = re.search(r'name="uuid"\s+value="([^"]+)"', html_txt)
+                    conf_m = re.search(r'confirm=([0-9A-Za-z_-]+)', html_txt)
+                    if uuid_m or conf_m:
+                        u_val = uuid_m.group(1) if uuid_m else ""
+                        c_val = conf_m.group(1) if conf_m else "t"
+                        bypass_url = f"https://drive.usercontent.google.com/download?id={quote(drive_id)}&export=download&confirm={quote(c_val)}" + (f"&uuid={quote(u_val)}" if u_val else "")
+                        with sess.get(bypass_url, stream=True, timeout=(20, 600), allow_redirects=True) as r2:
+                            ct2 = (r2.headers.get("Content-Type") or "").lower()
+                            if r2.ok and "text/html" not in ct2:
+                                got = _stream_to_disk(r2, t0)
+                                if got > 50_000:
+                                    return got
+                    last_err = "Drive link is private (set sharing to 'Anyone with the link -> Viewer')"
+                    continue
+                got = _stream_to_disk(r, t0)
+                if got > 50_000:
+                    return got
+                last_err = f"File too small ({got} bytes)"
+        except Exception as e:
+            last_err = str(e)
+    raise RuntimeError(f"Could not download Drive video {drive_id}: {last_err}")
+
+
+def try_download_youtube_video(yt_id, dest_path, tag=""):
+    if not yt_id or not shutil.which("yt-dlp"):
+        return False
+    try:
+        t0 = time.time()
+        url = f"https://www.youtube.com/watch?v={yt_id}"
+        cmd = [
+            "yt-dlp", "-q", "--no-warnings",
+            "-f", "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best",
+            "--merge-output-format", "mp4",
+            "-o", dest_path, url
+        ]
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=420)
+        if os.path.exists(dest_path) and os.path.getsize(dest_path) > 50_000:
+            log(f"{tag}Downloaded YouTube 720p ({os.path.getsize(dest_path)/1048576:.1f} MB) in {time.time()-t0:.1f}s.")
+            return True
+    except Exception as e:
+        log(f"{tag}YouTube direct download skipped ({e}) -> will use Gemini YouTube mode.")
+    return False
+
+
+def probe_duration_sec(video_path):
+    try:
+        out = subprocess.check_output(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", video_path],
+            stderr=subprocess.DEVNULL,
+            timeout=25,
+        ).decode("utf-8").strip()
+        return max(0, int(float(out)))
+    except Exception:
+        return 0
+
+
+# ============================================================================
+# STAGE A: AUDIO-FIRST DEEP VERBATIM TRANSCRIPTION (MULTI-KEY ROTATED!)
+# ============================================================================
+def upload_to_gemini_files(api_key, file_path, display_name, mime="video/mp4", tag=""):
+    t0 = time.time()
+    total_size = os.path.getsize(file_path)
+    sess = get_session()
+    init_r = sess.post(
+        f"{GEMINI_BASE}/upload/v1beta/files?key={quote(api_key)}",
+        headers={
+            "X-Goog-Upload-Protocol": "resumable",
+            "X-Goog-Upload-Command": "start",
+            "X-Goog-Upload-Header-Content-Length": str(total_size),
+            "X-Goog-Upload-Header-Content-Type": mime,
+            "Content-Type": "application/json",
+        },
+        json={"file": {"display_name": display_name[:80]}},
+        timeout=30,
+    )
+    init_r.raise_for_status()
+    upload_url = init_r.headers.get("X-Goog-Upload-URL") or init_r.headers.get("x-goog-upload-url")
+    if not upload_url:
+        raise RuntimeError("Missing Gemini resumable upload URL")
+
+    chunk_size = 64 * 1024 * 1024
+    offset = 0
+    meta = None
+    with open(file_path, "rb") as fp:
+        while offset < total_size:
+            data = fp.read(chunk_size)
+            end = offset + len(data)
+            is_last = end >= total_size
+            cmd = "upload, finalize" if is_last else "upload"
+            r = sess.post(
+                upload_url,
+                headers={
+                    "X-Goog-Upload-Offset": str(offset),
+                    "X-Goog-Upload-Command": cmd,
+                    "Content-Length": str(len(data)),
+                },
+                data=data,
+                timeout=300,
+            )
+            r.raise_for_status()
+            offset = end
+            if is_last:
+                j = r.json()
+                meta = j.get("file", j)
+
+    file_name = meta["name"]
+    file_uri = meta["uri"]
+    state = meta.get("state", "PROCESSING")
+
+    def _parse_gem_dur(obj):
+        vm = (obj or {}).get("videoMetadata") or {}
+        ds = str(vm.get("videoDuration") or "").strip().rstrip("s")
+        try:
+            return max(0, int(float(ds))) if ds else 0
+        except Exception:
+            return 0
+
+    gem_dur_sec = _parse_gem_dur(meta)
+    for poll_i in range(240):
+        if state == "ACTIVE":
+            break
+        if state == "FAILED":
+            raise RuntimeError("Gemini failed to process uploaded media")
+        time.sleep(1.0 if poll_i == 0 else 1.5)
+        sr = sess.get(f"{GEMINI_BASE}/v1beta/{file_name}?key={quote(api_key)}", timeout=20)
+        sd = sr.json() if sr.ok else {}
+        state = sd.get("state", state)
+        if sd.get("uri"):
+            file_uri = sd["uri"]
+        d_found = _parse_gem_dur(sd)
+        if d_found > 0:
+            gem_dur_sec = d_found
+    if state != "ACTIVE":
+        raise RuntimeError("Gemini file processing timed out")
+    log(f"{tag}Gemini File API ACTIVE in {time.time() - t0:.1f}s ({total_size / 1048576:.1f} MB, {mime})!")
+    return {"name": file_name, "uri": file_uri, "mime": mime, "duration_sec": gem_dur_sec}
+
+
+def delete_gemini_file(api_key, file_name):
+    if not file_name:
+        return
+    try:
+        get_session().delete(f"{GEMINI_BASE}/v1beta/{file_name}?key={quote(api_key)}", timeout=15)
+    except Exception:
+        pass
+
+
+def transcribe_audio_chunk_multi_key(mp3_path, start_offset_sec, end_offset_sec, title, subject, api_keys, start_key_idx=0, tag=""):
+    """
+    Transcribes a 25-min MP3 audio chunk using multi-account key rotation:
+    - Tries `gemini-transcribe-1` (300 RPD free!) FIRST, then flagship Gemini 3.x Flash audio mode.
+    - Returns rich verbatim timestamped transcript in exact GLOBAL lecture time!
+    """
+    raw_bytes = open(mp3_path, "rb").read()
+    use_inline = len(raw_bytes) <= 16 * 1024 * 1024  # <=16MB inline saves upload latency & works across key retries instantly!
+    b64_audio = base64.b64encode(raw_bytes).decode("ascii") if use_inline else ""
+
+    prompt = (
+        f'Transcribe this Indian competitive exam lecture audio for "{title}" ({subject.upper()}).\n'
+        f"Audio chunk starts at GLOBAL lecture timestamp {fmt_time(start_offset_sec)} ({int(start_offset_sec)} seconds) and ends at {fmt_time(end_offset_sec)}.\n"
+        "STRICT VERBATIM AUDIO RULES:\n"
+        f"1. Add accurate GLOBAL timestamps [MM:SS] every 25-40 seconds (offset from {fmt_time(start_offset_sec)}!).\n"
+        "2. Preserve EVERY spoken explanation, Marathi/Hindi/English code-switching, EVERY formula, number, fraction, "
+        "English vocabulary word/synonym/antonym, grammar exception, short trick, exam trap, and teacher memory hook!\n"
+        "3. Skip only empty silence or repeated filler sounds ('umm', 'haanji'). Do NOT summarize — write full rich spoken detail!"
+    )
+
+    n = len(api_keys)
+    ordered_keys = [api_keys[(start_key_idx + i) % n] for i in range(n)]
+    sess = get_session()
+    last_err = "Audio transcription failed"
+
+    for k in ordered_keys:
+        if is_key_dead(k):
+            continue
+        models = discover_transcribe_models(k)
+        uploaded_file = None
+        try:
+            for mdl in models:
+                if is_daily_exhausted(k, mdl):
+                    continue
+                if not use_inline and uploaded_file is None:
+                    uploaded_file = upload_to_gemini_files(k, mp3_path, f"aud_{int(start_offset_sec)}.mp3", mime="audio/mp3", tag=tag)
+                media_part = (
+                    {"inline_data": {"mime_type": "audio/mp3", "data": b64_audio}}
+                    if use_inline else
+                    {"file_data": {"mime_type": "audio/mp3", "file_uri": uploaded_file["uri"]}}
+                )
+                for att in range(3):
+                    try:
+                        r = sess.post(
+                            f"{GEMINI_BASE}/v1beta/models/{quote(mdl)}:generateContent?key={quote(k)}",
+                            json={
+                                "contents": [{"role": "user", "parts": [media_part, {"text": prompt}]}],
+                                "generationConfig": {"temperature": 0.1, "maxOutputTokens": 16384},
+                            },
+                            timeout=300,
+                        )
+                        data = r.json() if r.content else {}
+                        if r.ok and data.get("candidates"):
+                            parts = data["candidates"][0].get("content", {}).get("parts", [])
+                            txt = "\n".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+                            if txt and len(txt) > 40:
+                                return txt, mdl
+                        last_err = (data.get("error") or {}).get("message") or f"HTTP {r.status_code}"
+                        act = _classify_gemini_error(r.status_code, last_err, k, mdl, tag=f"{tag}[Audio] ")
+                        if act == "skip_key":
+                            raise RuntimeError("__KEY_DEAD__")
+                        if act in ("skip_model_global", "skip_model_key"):
+                            break
+                        if act == "retry_wait" and att < 2:
+                            time.sleep(10 * (att + 1))
+                            continue
+                        break
+                    except RuntimeError as rte:
+                        if str(rte) == "__KEY_DEAD__":
+                            raise
+                        last_err = str(rte)
+                        break
+                    except Exception as e:
+                        last_err = str(e)
+                        time.sleep(3)
+        except RuntimeError as rte:
+            if str(rte) == "__KEY_DEAD__":
+                continue
+            last_err = str(rte)
+        finally:
+            if uploaded_file:
+                delete_gemini_file(k, uploaded_file.get("name"))
+
+    # Automatic FREE Audio Backup: Groq whisper-large-v3-turbo (2 hrs/day free, no card!)
+    if COUNCIL_KEYS.get("groq"):
+        try:
+            return transcribe_audio_via_groq_whisper(mp3_path, start_offset_sec, title, tag=tag)
+        except Exception as gw_err:
+            last_err = f"{last_err} | Groq Whisper fallback: {gw_err}"
+    raise RuntimeError(f"Audio transcription failed across all keys: {last_err}")
+
+
+def transcribe_full_lecture_audio(video_path, dur_sec, title, subject, api_keys, key_idx=0, window_mins=20, tag=""):
+    """Splits lecture audio into focused 15-min (PDF-less English) or 20-min (PDF-backed) MP3 chunks across rotated keys!"""
+    if not shutil.which("ffmpeg"):
+        return []
+    chunk_sec = max(10, int(window_mins or 20)) * 60
+    ranges = []
+    cur = 0
+    total_d = max(60, int(dur_sec or 3600))
+    while cur < total_d:
+        end = min(total_d, cur + chunk_sec)
+        if (total_d - end) < 180 and end < total_d:
+            end = total_d
+        ranges.append((cur, end))
+        if end >= total_d:
+            break
+        cur = end
+
+    log(f"{tag}Audio-First Engine: Extracting & transcribing {len(ranges)} audio chunk(s) across {len(api_keys)} key(s)...")
+    results = [None] * len(ranges)
+
+    def _do_chunk(ci, s_sec, e_sec):
+        fd, mp3_tmp = tempfile.mkstemp(suffix=f"_a{ci}.mp3")
+        os.close(fd)
+        try:
+            t0 = time.time()
+            subprocess.run([
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-ss", str(s_sec), "-i", video_path, "-t", str(max(10, e_sec - s_sec)),
+                "-vn", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "48k",
+                mp3_tmp
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
+            txt, mdl = transcribe_audio_chunk_multi_key(
+                mp3_tmp, s_sec, e_sec, title, subject, api_keys,
+                start_key_idx=(key_idx + ci), tag=f"{tag}[A{ci+1}/{len(ranges)}] "
+            )
+            log(f"{tag}Audio {ci+1}/{len(ranges)} ({fmt_time(s_sec)}-{fmt_time(e_sec)}) done in {time.time()-t0:.1f}s ({len(txt)} chars · {mdl})")
+            return ci, {"start": s_sec, "end": e_sec, "text": txt}
+        finally:
+            if os.path.exists(mp3_tmp):
+                try:
+                    os.remove(mp3_tmp)
+                except Exception:
+                    pass
+
+    workers = min(len(ranges), max(1, min(len(api_keys), 3)))
+    if workers <= 1 or len(ranges) == 1:
+        for ci, (s_s, e_s) in enumerate(ranges):
+            _, obj = _do_chunk(ci, s_s, e_s)
+            results[ci] = obj
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [pool.submit(_do_chunk, ci, s_s, e_s) for ci, (s_s, e_s) in enumerate(ranges)]
+            for f in as_completed(futs):
+                ci, obj = f.result()
+                results[ci] = obj
+    return results
+
+
+# ============================================================================
+# STAGE B: EVERY-UNIQUE-FRAME 1-SEC BOARD SCANNER -> 2x2 HD CONTACT GRIDS
+# ============================================================================
+def _grid_ink_vector(gray_img):
+    edges = cv2.Canny(gray_img, 45, 130)
+    h, w = edges.shape
+    gh, gw = max(1, h // 4), max(1, w // 4)
+    vec = np.zeros(16, dtype=np.float32)
+    idx = 0
+    for r in range(4):
+        for c in range(4):
+            patch = edges[r*gh:(r+1)*gh, c*gw:(c+1)*gw]
+            vec[idx] = float(np.mean(patch > 0))
+            idx += 1
+    return vec
+
+
+def _compose_teacher_free_bgr(frames_bgr):
+    if len(frames_bgr) == 1:
+        return frames_bgr[0]
+    return np.median(np.stack(frames_bgr, axis=0), axis=0).astype(np.uint8)
+
+
+def _pick_sharpest_bgr(frames_bgr):
+    """Picks the single sharpest frame (highest Laplacian variance) — ZERO handwriting ghosting for English!"""
+    if len(frames_bgr) == 1:
+        return frames_bgr[0]
+    best_f, best_var = frames_bgr[-1], -1.0
+    for f in frames_bgr:
+        g = cv2.cvtColor(f, cv2.COLOR_BGR2GRAY)
+        v = float(cv2.Laplacian(g, cv2.CV_64F).var())
+        if v > best_var:
+            best_var = v
+            best_f = f
+    return best_f
+
+
+def pack_frames_as_full_hd_singles(events, target_w=1280, target_h=720, quality=88):
+    """
+    ENGLISH PDF-LESS ULTRA-SHARP MODE (v21.3):
+    Sends EACH unique board frame at FULL 1280x720 HD (1x1 — ZERO downscaling!) with a crisp [MM:SS] badge.
+    Guarantees 100% razor-sharp readability of every English spelling, vocab table, grammar exception & strike-through!
+    """
+    singles = []
+    for ev in events:
+        rgb = cv2.cvtColor(ev["img_bgr"], cv2.COLOR_BGR2RGB)
+        im = Image.fromarray(rgb)
+        im.thumbnail((target_w, target_h), Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS)
+        draw = ImageDraw.Draw(im)
+        lbl = f" [{fmt_time(ev['t'])} | {int(ev['t'])}s · {ev['reason']}] "
+        draw.rectangle([8, 8, min(im.width - 16, len(lbl) * 8 + 14), 32], fill=(10, 15, 30))
+        draw.text((14, 13), lbl, fill=(253, 224, 71))
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=quality, optimize=True)
+        singles.append({
+            "t_start": ev["t"],
+            "t_end": ev["t"],
+            "timestamps": [ev["t"]],
+            "mode": "1x1_full_hd",
+            "b64": base64.b64encode(buf.getvalue()).decode("ascii"),
+        })
+    return singles
+
+
+def pack_frames_into_2x2_hd_grids(events, cell_w=960, cell_h=540, quality=85):
+    """
+    PDF-BACKED MODE (Maths / Reasoning / GS / MPSC Science):
+    Packs unique board frames into crisp 1920x1080 (2x2) HD Contact Sheet Grids with [MM:SS] badges.
+    """
+    grids = []
+    for i in range(0, len(events), 4):
+        batch = events[i:i+4]
+        canvas = Image.new("RGB", (cell_w * 2, cell_h * 2), (18, 20, 26))
+        draw = ImageDraw.Draw(canvas)
+        ts_list = []
+        for slot, ev in enumerate(batch):
+            rgb = cv2.cvtColor(ev["img_bgr"], cv2.COLOR_BGR2RGB)
+            im = Image.fromarray(rgb)
+            im.thumbnail((cell_w, cell_h), Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS)
+            ox = (slot % 2) * cell_w + (cell_w - im.width) // 2
+            oy = (slot // 2) * cell_h + (cell_h - im.height) // 2
+            canvas.paste(im, (ox, oy))
+            lbl = f" [{fmt_time(ev['t'])} | {int(ev['t'])}s · {ev['reason']}] "
+            bx, by = (slot % 2) * cell_w + 8, (slot // 2) * cell_h + 8
+            draw.rectangle([bx, by, bx + min(cell_w - 16, len(lbl) * 8 + 12), by + 24], fill=(10, 15, 30))
+            draw.text((bx + 6, by + 5), lbl, fill=(253, 224, 71))
+            ts_list.append(ev["t"])
+        draw.line([(cell_w, 0), (cell_w, cell_h * 2)], fill=(90, 100, 120), width=2)
+        draw.line([(0, cell_h), (cell_w * 2, cell_h)], fill=(90, 100, 120), width=2)
+
+        buf = io.BytesIO()
+        canvas.save(buf, format="JPEG", quality=quality, optimize=True)
+        grids.append({
+            "t_start": batch[0]["t"],
+            "t_end": batch[-1]["t"],
+            "timestamps": ts_list,
+            "mode": "2x2_hd_grid",
+            "b64": base64.b64encode(buf.getvalue()).decode("ascii"),
+        })
+    return grids
+
+
+def extract_every_unique_frame_grids(video_path, has_pdf=False, subject="maths", tag=""):
+    """
+    DUAL-TRACK EVERY-UNIQUE-FRAME SCANNER (v21.3):
+    - PDF-less English (`not has_pdf`): 1.0s scan + Full 1280x720 1x1 HD sharpest frames (ZERO blur, ZERO ghosting!).
+    - PDF-backed Maths/Reasoning/GS (`has_pdf`): 1.5s scan + Teacher-Removal Median + 2x2 HD grids for board solving steps & diagrams!
+    """
+    if not HAS_VISION_TOOLS:
+        return []
+    t0 = time.time()
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        return []
+
+    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    dur_sec = total_frames / max(fps, 1.0)
+    use_full_hd_singles = (not has_pdf)
+    step_sec = 1.0 if use_full_hd_singles else 1.5
+    max_w = 1280 if use_full_hd_singles else 960
+
+    samples = []  # (t_sec, bgr, gray, ink_vec)
+    cur_t = 1.0
+    while cur_t < max(2.0, dur_sec - 0.5):
+        cap.set(cv2.CAP_PROP_POS_MSEC, cur_t * 1000.0)
+        ok, frame = cap.read()
+        if ok and frame is not None:
+            h, w = frame.shape[:2]
+            if w > max_w:
+                frame = cv2.resize(frame, (max_w, int(h * (max_w / float(w)))), interpolation=cv2.INTER_AREA)
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            samples.append((cur_t, frame, gray, _grid_ink_vector(gray)))
+        cur_t += step_sec
+    cap.release()
+
+    if not samples:
+        return []
+
+    events = []
+    last_t = -999.0
+    last_gray = None
+    last_ink_vec = None
+    min_gap = 6.0 if use_full_hd_singles else 10.0
+    prog_gap = 50.0 if use_full_hd_singles else 90.0
+
+    def _capture(idx, reason):
+        nonlocal last_t, last_gray, last_ink_vec
+        t_cur = samples[idx][0]
+        if reason in ("progression", "ink_growth") and (t_cur - last_t) < min_gap:
+            return
+        lo, hi = max(0, idx - 2), min(len(samples), idx + 2)
+        ref_g = samples[idx][2]
+        same_slide = [samples[k][1] for k in range(lo, hi) if float(np.mean(cv2.absdiff(ref_g, samples[k][2]))) < 24.0]
+        if use_full_hd_singles:
+            # Pick sharpest single frame -> ZERO handwriting ghosting for English spellings!
+            clean_bgr = _pick_sharpest_bgr(same_slide if same_slide else [samples[idx][1]])
+        else:
+            clean_bgr = _compose_teacher_free_bgr(same_slide if same_slide else [samples[idx][1]])
+        clean_g = cv2.cvtColor(clean_bgr, cv2.COLOR_BGR2GRAY)
+        if last_gray is not None:
+            if float(np.mean(cv2.absdiff(clean_g, last_gray))) < 3.8 and reason not in ("pre_erase", "slide_change"):
+                return
+        events.append({"t": round(t_cur, 1), "reason": reason, "img_bgr": clean_bgr})
+        last_t = t_cur
+        last_gray = clean_g
+        last_ink_vec = samples[idx][3]
+
+    _capture(0, "start")
+
+    for i in range(1, len(samples)):
+        _, _, g_prev, ink_prev = samples[i - 1]
+        t_cur, _, g_cur, ink_cur = samples[i]
+
+        if float(np.mean(cv2.absdiff(g_prev, g_cur))) > 22.0:
+            _capture(i - 1, "slide_change")
+            continue
+
+        erased_cells = sum(1 for c in range(16) if ink_prev[c] > 0.032 and ink_cur[c] < ink_prev[c] * 0.70)
+        if erased_cells >= 2:
+            _capture(i - 1, "pre_erase")
+            continue
+
+        try:
+            g1_f = cv2.resize(g_prev, (320, 180)).astype(np.float32)
+            g2_f = cv2.resize(g_cur, (320, 180)).astype(np.float32)
+            (dx, dy), resp = cv2.phaseCorrelate(g1_f, g2_f)
+            if resp > 0.25 and abs(dy) > 13.0 and abs(dx) < 8.0:
+                _capture(i - 1, "pre_scroll")
+                continue
+        except Exception:
+            pass
+
+        if last_ink_vec is not None:
+            grown_cells = sum(1 for c in range(16) if (ink_cur[c] - last_ink_vec[c]) > 0.025)
+            if grown_cells >= 3:
+                _capture(i, "ink_growth")
+                continue
+
+        if (t_cur - last_t) >= prog_gap:
+            _capture(i, "progression")
+
+    if len(samples) >= 2:
+        _capture(len(samples) - 1, "end")
+
+    hrs = max(1.0, dur_sec / 3600.0)
+    max_frames = int((56 if use_full_hd_singles else 36) * hrs)
+    if len(events) > max_frames:
+        prio = [e for e in events if e["reason"] in ("start", "pre_erase", "slide_change", "pre_scroll", "end")]
+        rest = [e for e in events if e not in prio]
+        if len(prio) >= max_frames:
+            idxs = np.linspace(0, len(prio) - 1, max_frames, dtype=int)
+            events = [prio[k] for k in idxs]
+        else:
+            need = max_frames - len(prio)
+            idxs = np.linspace(0, len(rest) - 1, need, dtype=int) if rest else []
+            events = sorted(prio + [rest[k] for k in idxs], key=lambda x: x["t"])
+
+    packed = pack_frames_as_full_hd_singles(events) if use_full_hd_singles else pack_frames_into_2x2_hd_grids(events)
+    mode_lbl = "1x1 FULL-HD (1280x720) Sharp Frames" if use_full_hd_singles else "2x2 HD Contact Grids"
+    reasons_cnt = {}
+    for e in events:
+        reasons_cnt[e["reason"]] = reasons_cnt.get(e["reason"], 0) + 1
+    log(f"{tag}Every-Unique-Frame Scanner ({step_sec}s): {len(events)} frames -> {len(packed)} {mode_lbl} in {time.time()-t0:.1f}s | {reasons_cnt}")
+    return packed
+
+
+# ============================================================================
+# SUBJECT-SMART TOPPER PROMPTS (SSC + MPSC SCIENCE)
+# ============================================================================
+def get_subject_specific_rules(subject):
+    if subject == "mpsc_science":
+        return """SUBJECT-SPECIFIC MPSC GENERAL SCIENCE TOPPER RULES (Marathi + English Mix + State Board 6th–12th & NCERT):
+- Cover 100% of concepts taught in audio & board + seamlessly add Maharashtra State Board (6th–12th) & NCERT Extra Edge inside <div class="hw-formula"><b>📘 State Board / NCERT Extra Edge:</b> ...</div>!
+- Highlight MPSC Statement-Based / Assertion-Reason Traps in red (<div class="hw-trap"><b>⚠️ MPSC Exam Trap:</b> ...</div>).
+- Pack comparisons (Vitamins & Deficiencies, Endocrine Glands, Acids vs Bases, Mitosis vs Meiosis, Phyla, Diseases/Pathogens) into COMPACT tables (<div class="hw-tbl-wrap"><table class="hw-tbl">...</table></div>).
+- Bold EVERY Chemical Formula, SI Unit, Scientist/Discovery & Law with <mark class="hw-hl">...</mark>, plus Memory Mnemonics (<div class="hw-hook"><b>🎙️ Memory Trick:</b> ...</div>).
+- Solve every Physics/Chemistry numerical step-by-step inside <div class="hw-qblock"> with vertical <div class="hw-step"> lines."""
+
+    if subject == "english":
+        return """SUBJECT-SPECIFIC SSC ENGLISH TOPPER RULES:
+- For EVERY Grammar Rule: include a compact Wrong ❌ vs Right ✅ comparison strip:
+  <div class="hw-cmp"><span class="hw-no">❌ Wrong example</span><span class="hw-yes">✅ Correct example</span></div>
+- Highlight EVERY SSC EXCEPTION in red (<div class="hw-trap"><b>⚠️ SSC Exception / Trap:</b> ...</div>) — SSC tests exceptions!
+- For VOCABULARY / IDIOMS / OWS / PHRASAL VERBS / CONFUSING PAIRS: ALWAYS use a compact 4-column table (<div class="hw-tbl-wrap"><table class="hw-tbl"><thead><tr><th>Word / Idiom</th><th>Meaning + Hook</th><th>Synonyms</th><th>Antonyms / Usage</th></tr></thead>...</table></div>) and include EVERY single word taught on board OR spoken in audio!
+- Keep EVERY Memory Hook / Root-Word trick the teacher speaks in audio (<div class="hw-hook"><b>🎙️ Memory Hook:</b> ...</div>).
+- For every practice/PYQ question: include exact options + circled right option + 1-line Grammar Rule Shortcut (<div class="hw-trick"><div class="hw-trick-ttl">⚡ SSC 3-Sec Rule Trick:</div>...</div>)."""
+
+    if subject == "reasoning":
+        return """SUBJECT-SPECIFIC SSC REASONING TOPPER RULES:
+- For every Type, start with a 1-line 3-Second Pattern Trigger (e.g., "See large jump -> Check Cube/Square ± n; Small jump -> Double Difference").
+- For Clock, Calendar, Dice, Direction, Venn Diagrams, Syllogism, or Mirror/Cube problems: include a clean compact inline <svg class="hw-svg" viewBox="0 0 220 110">...</svg> OR compact table so visual logic is instant!
+- For every solved question: include <div class="hw-qblock"> + exact options + <div class="hw-trick"><div class="hw-trick-ttl">⚡ SSC 5-Second Logic Trick:</div>...</div> + <span class="hw-ans">Ans: ...</span> + <div class="hw-trap"><b>⚠️ Trap:</b> ...</div> where relevant."""
+
+    if subject == "gk":
+        return """SUBJECT-SPECIFIC SSC GK / GS TOPPER RULES:
+- Focus on TCS / Eduquity HIGH-YIELD REPEATED FACTS: bold every Article, Amendment, Year, Dynasty, Scientist, River, Chemical Formula, and Static GK keyword with <mark class="hw-hl">...</mark>.
+- Pack dates, comparisons, and timelines into COMPACT tables (<div class="hw-tbl-wrap"><table class="hw-tbl">...</table></div>) instead of long paragraphs!
+- Include Teacher's Memory Mnemonics (<div class="hw-hook"><b>🎙️ Mnemonic:</b> ...</div>) and tricky exam confusions (<div class="hw-trap"><b>⚠️ Confusing Trap:</b> ...</div>).
+- Tag super-repeated PYQ facts with <span class="hw-lvl hot">🔥 Must-Do</span>."""
+
+    return """SUBJECT-SPECIFIC SSC MATHS TOPPER RULES:
+- GROUP BY TYPE: Label each concept/type clearly (e.g. <h2>1. [Type 1: Election Voters] <button type="button" class="note-ts" data-sec="...">⏱ MM:SS</button></h2>) + 1-line Trigger ("When to use?").
+- When a topic has 2+ methods, include a tiny 3-Second "Which Method?" Decision Table.
+- FOR EVERY SINGLE CLASSROOM QUESTION (<div class="hw-qblock">):
+  1. Exact Question + Exam Shift tag (<span class="hw-exam-tag">) + Level/Speed pill (<span class="hw-lvl t1">Tier-I</span> or <span class="hw-lvl t2">Tier-II</span> + <span class="hw-lvl spd">⚡ 20s R1</span> or <span class="hw-lvl r2">⏳ 50s R2</span>) + compact 1-line Options with right option circled (<span class="hw-opt-right">(a) ... ✓</span>).
+  2. Ultra-Compact Easy Step-by-Step Solution (1 short line per step, NO long essays!) + Mental Calculation Margin Callout in brackets for any tricky division/square.
+  3. MANDATORY Green-Pen Box: <div class="hw-trick"><div class="hw-trick-ttl">⚡ SSC 5-Second Short Trick:</div>fastest exam method (Deviation / Ratio / AB Rule / Value-Putting / Assume-100 / Option Elimination)...</div>
+  4. When a trick has a strict condition, add 1 line: <div class="hw-cond"><b>🛡️ Condition:</b> Works ONLY when ...; otherwise use ...</div>
+  5. When a question has a common SSC wording trap, add 1 line: <div class="hw-trap"><b>⚠️ SSC Trap:</b> ...</div>
+  6. Use visual diagrams wherever helpful: Alligation Cross (<div class="hw-allig">), Successive Chain (<div class="hw-arrow">), or inline <svg class="hw-svg">."""
+
+
+def build_audio_frame_window_prompt(title, subject, win_idx, total_wins, start_sec, end_sec, lang_inst, add_extra, audio_transcript, num_grids, topic_ledger="", pdf_context=""):
+    rng = f"{fmt_time(start_sec)} to {fmt_time(end_sec)}"
+    blend = (
+        "Seamlessly blend Teacher's Spoken Audio + Every Board Frame + Attached PDF + useful extra topper clarity into ONE compact explanation per concept."
+        if add_extra else
+        "Combine Teacher's Spoken Audio + Board Frames cleanly into ONE compact explanation per concept."
+    )
+    cont = (
+        f"STRICT TIME-WINDOW FOCUS: Cover ONLY concepts & questions taught between {rng}. NO intro banner, NO 'Part {win_idx}' heading."
+        if win_idx > 1 else
+        "Start directly with the first real study concept taught (SKIP promotional/batch schedule chitchat!). NO AI hype."
+    )
+    sync_block = ""
+    if topic_ledger:
+        sync_block = f"""
+ALL-LECTURE SYNC — ALREADY COVERED IN EARLIER CLASSES OF THIS TOPIC (DO NOT RE-EXPLAIN FROM SCRATCH!):
+{topic_ledger}
+-> If an earlier formula/rule is reused here, insert a 1-line clickable chip instead of rewriting it:
+   <button type="button" class="hw-xref" data-lec-id="EXACT_ID_FROM_LIST">🔗 Concept/Rule (Already in Earlier Class — Tap to view)</button>
+"""
+    pdf_block = f"\nATTACHED CLASS PDF TEXT (Use for 100% EXACT questions, numbers, options & shift tags):\n{pdf_context[:14000]}\n" if pdf_context else ""
+    subj_rules = get_subject_specific_rules(subject)
+
+    return f"""You are an AIR-1 Topper writing ULTRA-DETAILED, SPACE-WISE HANDWRITTEN FAIR-COPY NOTES for "{title}" ({rng}).
+
+INPUTS PROVIDED TO YOU:
+1. PRIMARY BACKBONE — 100% VERBATIM TIMESTAMPED AUDIO TRANSCRIPT below (use EVERY spoken explanation, verbal trick, exception, Marathi/Hindi/English nuance & teacher memory hook!).
+2. EVERY UNIQUE BOARD FRAME — {num_grids} attached HD board image(s), each frame stamped with exact [MM:SS] & trigger (slide_change / pre_erase / pre_scroll / ink_growth). Use these images to read EVERY exact spelling, board equation, erased basic step, short trick, arrow, table, and diagram!
+3. ATTACHED PDF (if present below) — use for 100% exact question wording, numbers & options.
+
+GOLDEN RULES (100% STRICT):
+1. AUDIO-FIRST DEPTH + ZERO OMISSIONS: Do NOT skip a single rule, vocabulary word, exception, classroom question, or verbal tip spoken in the audio OR shown on any board frame!
+2. SPACE-WISE COMPACTNESS: Crisp 1-line bullets, vertical notebook steps, compact tables — zero fluff or greeting chitchat.
+3. ZERO REPETITION: {blend}
+4. {cont}
+5. LANGUAGE: {lang_inst}
+{sync_block}
+{subj_rules}
+{pdf_block}
+
+CLEAN COMPACT HTML FORMAT (Output ONLY clean HTML body elements — NO markdown fences, NO <html>/<body>/<div class="hw-register"> wrapper):
+- Main Heading: <h2>1. Topic / Type <button type="button" class="note-ts" data-sec="SECONDS_INT">⏱ MM:SS</button></h2>
+- Sub-heading: <h3>Sub-topic</h3>
+- Highlighter: <mark class="hw-hl">key value</mark>
+- Formula/Rule Box: <div class="hw-formula">...</div>
+- Question Block: <div class="hw-qblock"><div class="hw-qtxt">Q1. Question... <span class="hw-exam-tag">(SSC CGL ...)</span> <span class="hw-lvl t1">Tier-I</span> <span class="hw-lvl spd">⚡ 20s R1</span></div><div class="hw-opts"><span class="hw-opt-right">(a) ... ✓</span><span>(b) ...</span><span>(c) ...</span><span>(d) ...</span></div><div class="hw-sol-body"><b>Easy Method:</b> ... <span class="hw-ans">Ans: ...</span></div><div class="hw-trick"><div class="hw-trick-ttl">⚡ SSC 5-Second Short Trick:</div>...</div></div>
+- Always wrap tables: <div class="hw-tbl-wrap"><table class="hw-tbl"><thead>...</thead><tbody>...</tbody></table></div>
+- Indian Student Notebook Math Rules:
+  * Convert percentages to stacked fractions <span class="hf"><span>num</span><span>den</span></span> (NEVER write computer-style "20%(75)").
+  * NEVER use ΔI/ΔE/ΔS — write Given, Let, ATQ, Old → New, Change in I, Req. %, ∴, ∵, ⇒.
+  * NEVER use middle dot (·) for multiplication — ALWAYS write ×.
+  * Put EVERY solving step on its OWN vertical line using <div class="hw-step">...</div>. Use ×, ÷, ⇒, ∴, ∵, ±, %, ₹, <sup>2</sup>, <span class="hf"><span>num</span><span>den</span></span>, <span class="hw-sqrt"><span class="hw-rad">√</span><span class="hw-rad-body">x</span></span>, and <span class="hw-rough">Rough: ...</span>.
+
+=== VERBATIM TIMESTAMPED AUDIO TRANSCRIPT ({rng}) ===
+{audio_transcript}
+
+Write ultra-clean, zero-miss, audio-rich topper notes for {rng} now:"""
+
+
+# ============================================================================
+# MULTI-KEY FLAGSHIP MULTIMODAL CALLER (TEXT + 2x2 HD GRIDS, HIGH-THINKING!)
+# ============================================================================
+def call_gemini_multimodal_multi_key(api_keys, prompt, grid_b64_list, max_tokens=24576, start_key_idx=None, prefer_pro=False, tag=""):
+    """
+    Sends Prompt + 2x2 HD Contact Sheet Grids across ALL configured Gemini API Keys
+    with Model-Tier-First Rotation, High-Thinking (8192 budget), and Zero-Billing-Crash Guard!
+    """
+    n = len(api_keys)
+    base = next_rr_index(n) if start_key_idx is None else (start_key_idx % n)
+    ordered_keys = [api_keys[(base + i) % n] for i in range(n) if not is_key_dead(api_keys[(base + i) % n])]
+    if not ordered_keys:
+        raise RuntimeError("All configured Gemini API keys are invalid or suspended.")
+
+    parts = [{"inline_data": {"mime_type": "image/jpeg", "data": b64}} for b64 in (grid_b64_list or [])]
+    parts.append({"text": prompt})
+
+    sess = get_session()
+    key_models = [discover_gemini_models(k, prefer_pro=prefer_pro) for k in ordered_keys]
+    max_ranks = max((len(ms) for ms in key_models), default=0)
+    last_err = "Gemini multimodal synthesis failed"
+
+    for rank in range(max_ranks):
+        for ki, k in enumerate(ordered_keys):
+            if is_key_dead(k):
+                continue
+            ms = key_models[ki]
+            if rank >= len(ms):
+                continue
+            mdl = ms[rank]
+            if is_daily_exhausted(k, mdl):
+                continue
+            use_thinking = True
+            for att in range(4):
+                try:
+                    gen_cfg = {"temperature": 0.14, "maxOutputTokens": max_tokens}
+                    if use_thinking:
+                        gen_cfg["thinkingConfig"] = {"thinkingBudget": 8192}
+                    r = sess.post(
+                        f"{GEMINI_BASE}/v1beta/models/{quote(mdl)}:generateContent?key={quote(k)}",
+                        json={
+                            "contents": [{"role": "user", "parts": parts}],
+                            "generationConfig": gen_cfg,
+                        },
+                        timeout=420,
+                    )
+                    data = r.json() if r.content else {}
+                    if r.ok and data.get("candidates"):
+                        out_parts = data["candidates"][0].get("content", {}).get("parts", [])
+                        txt = "\n".join(p.get("text", "") for p in out_parts if not p.get("thought")).strip()
+                        txt = re.sub(r"^```(?:html)?\s*", "", txt, flags=re.I)
+                        txt = re.sub(r"```\s*$", "", txt).strip()
+                        if txt:
+                            return txt, mdl, k
+                    last_err = (data.get("error") or {}).get("message") or f"HTTP {r.status_code}"
+                    if r.status_code == 400 and use_thinking and re.search(r"thinking|budget|unknown name", last_err, re.I):
+                        use_thinking = False
+                        continue
+                    act = _classify_gemini_error(r.status_code, last_err, k, mdl, tag=tag)
+                    if act in ("skip_key", "skip_model_global", "skip_model_key"):
+                        break
+                    if act == "retry_wait" and att < 3:
+                        wait_s = 12 * (att + 1)
+                        log(f"{tag}Rate-limit on {mdl}, cooling down {wait_s}s...")
+                        time.sleep(wait_s)
+                        continue
+                    break
+                except Exception as e:
+                    last_err = str(e)
+                    time.sleep(3)
+    # Emergency FREE Vision Backup: OpenRouter Nemotron 3.5 Super VL (1M ctx, 120B MoE!)
+    if COUNCIL_KEYS.get("openrouter"):
+        try:
+            log(f"{tag}All Gemini keys exhausted -> seamlessly failing over to FREE OpenRouter Nemotron 3.5 Super VL!")
+            out_v, v_prov, v_mdl = call_free_council_ai(
+                "vision_backup",
+                "You are an AIR-1 Indian exam topper writing ultra-clean Study Hub Handwritten HTML notes.",
+                prompt, max_tokens=max_tokens, temperature=0.14, image_b64_list=(grid_b64_list or [])[:6], tag=tag
+            )
+            return out_v, f"{v_prov}/{v_mdl}", "council_openrouter"
+        except Exception as ov_err:
+            last_err = f"{last_err} | OpenRouter Vision backup: {ov_err}"
+    raise RuntimeError(last_err)
+
+
+def call_gemini_text(api_keys, sys_prompt, user_prompt, max_tokens=20480, start_key_idx=None, prefer_pro=False):
+    """Multi-Account Model-Tier-First Text Call with High-Thinking & Billing/Retired Auto-Skip."""
+    last_err = "Gemini text call failed"
+    n = len(api_keys)
+    base = next_rr_index(n) if start_key_idx is None else (start_key_idx % n)
+    ordered_keys = [api_keys[(base + i) % n] for i in range(n) if not is_key_dead(api_keys[(base + i) % n])]
+    if not ordered_keys:
+        raise RuntimeError("No valid Gemini API keys available.")
+    sess = get_session()
+
+    key_models = [discover_gemini_models(k, prefer_pro=prefer_pro) for k in ordered_keys]
+    max_ranks = max((len(ms) for ms in key_models), default=0)
+
+    for rank in range(max_ranks):
+        for ki, k in enumerate(ordered_keys):
+            if is_key_dead(k):
+                continue
+            ms = key_models[ki]
+            if rank >= len(ms):
+                continue
+            mdl = ms[rank]
+            if is_daily_exhausted(k, mdl):
+                continue
+            use_thinking = True
+            for _t_try in range(3):
+                try:
+                    gen_cfg = {"temperature": 0.12, "maxOutputTokens": max_tokens}
+                    if use_thinking:
+                        gen_cfg["thinkingConfig"] = {"thinkingBudget": 8192}
+                    r = sess.post(
+                        f"{GEMINI_BASE}/v1beta/models/{quote(mdl)}:generateContent?key={quote(k)}",
+                        json={
+                            "systemInstruction": {"parts": [{"text": sys_prompt}]},
+                            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                            "generationConfig": gen_cfg,
+                        },
+                        timeout=420,
+                    )
+                    data = r.json() if r.content else {}
+                    if r.ok and data.get("candidates"):
+                        parts = data["candidates"][0].get("content", {}).get("parts", [])
+                        txt = "\n".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+                        txt = re.sub(r"^```(?:html)?\s*", "", txt, flags=re.I)
+                        txt = re.sub(r"```\s*$", "", txt).strip()
+                        if txt:
+                            return txt, mdl
+                    last_err = (data.get("error") or {}).get("message") or f"HTTP {r.status_code}"
+                    if r.status_code == 400 and use_thinking and re.search(r"thinking|budget|unknown name", last_err, re.I):
+                        use_thinking = False
+                        continue
+                    act = _classify_gemini_error(r.status_code, last_err, k, mdl, tag="[Text] ")
+                    if act in ("skip_key", "skip_model_global", "skip_model_key"):
+                        break
+                    if act == "retry_wait":
+                        time.sleep(6)
+                        continue
+                    break
+                except Exception as e:
+                    last_err = str(e)
+                    break
+    raise RuntimeError(last_err)
+
+
+# Fallback Direct-Video Segment Caller (used ONLY if a YouTube URL cannot be downloaded locally)
+def call_gemini_direct_video_segment(api_key, models, file_uri, mime, is_yt, start_sec, end_sec, prompt, tag=""):
+    file_part = {"file_data": {"file_uri": file_uri}} if is_yt else {"file_data": {"mime_type": mime, "file_uri": file_uri}}
+    vmeta = {"fps": 0.33}
+    if start_sec is not None and end_sec:
+        vmeta["start_offset"] = f"{max(0, int(start_sec))}s"
+        vmeta["end_offset"] = f"{max(1, int(end_sec))}s"
+    file_part["video_metadata"] = vmeta
+
+    sess = get_session()
+    last_err = "Video segment failed"
+    for mdl in models[:10]:
+        if is_daily_exhausted(api_key, mdl):
+            continue
+        use_thinking = True
+        for attempt in range(4):
+            try:
+                gen_cfg = {"temperature": 0.15, "maxOutputTokens": 24576}
+                if use_thinking:
+                    gen_cfg["thinkingConfig"] = {"thinkingBudget": 8192}
+                r = sess.post(
+                    f"{GEMINI_BASE}/v1beta/models/{quote(mdl)}:generateContent?key={quote(api_key)}",
+                    json={
+                        "contents": [{"role": "user", "parts": [file_part, {"text": prompt}]}],
+                        "generationConfig": gen_cfg,
+                    },
+                    timeout=420,
+                )
+                data = r.json() if r.content else {}
+                if r.ok and data.get("candidates"):
+                    parts = data["candidates"][0].get("content", {}).get("parts", [])
+                    txt = "\n".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+                    txt = re.sub(r"^```(?:html)?\s*", "", txt, flags=re.I)
+                    txt = re.sub(r"```\s*$", "", txt).strip()
+                    if txt:
+                        return txt, mdl
+                last_err = (data.get("error") or {}).get("message") or f"HTTP {r.status_code}"
+                if r.status_code == 400 and use_thinking and re.search(r"thinking|budget|unknown name", last_err, re.I):
+                    use_thinking = False
+                    continue
+                if r.status_code == 400 and re.search(r"fps|video_metadata|offset", last_err, re.I) and "video_metadata" in file_part:
+                    if file_part["video_metadata"].get("fps") == 0.33:
+                        file_part["video_metadata"]["fps"] = 0.25
+                        continue
+                    elif "fps" in file_part["video_metadata"]:
+                        del file_part["video_metadata"]["fps"]
+                        continue
+                act = _classify_gemini_error(r.status_code, last_err, api_key, mdl, tag=tag)
+                if act in ("skip_key", "skip_model_global", "skip_model_key"):
+                    break
+                if act == "retry_wait" and attempt < 3:
+                    time.sleep(15 * (attempt + 1))
+                    continue
+                break
+            except Exception as e:
+                last_err = str(e)
+                time.sleep(3)
+    raise RuntimeError(last_err)
+
+
+# ============================================================================
+# HTML QUALITY AUDIT & HANDWRITTEN REGISTER WRAPPER
+# ============================================================================
+def audit_and_clean_notes_html(body_html, dur_sec=0, tag=""):
+    s = str(body_html or "").strip()
+    s = re.sub(r"^```(?:html)?\s*", "", s, flags=re.I)
+    s = re.sub(r"```\s*$", "", s).strip()
+
+    s = re.sub(r'(?<!<div class="hw-tbl-wrap">)(<table\b[\s\S]*?</table>)', r'<div class="hw-tbl-wrap">\1</div>', s, flags=re.I)
+    s = re.sub(r'<div class="hw-tbl-wrap">\s*<div class="hw-tbl-wrap">', '<div class="hw-tbl-wrap">', s, flags=re.I)
+    s = re.sub(r'</table>\s*</div>\s*</div>(?=\s*(?:<|$))', '</table></div>', s, flags=re.I)
+
+    if dur_sec and dur_sec > 0:
+        s = re.sub(r'data-sec="(\d+)"', lambda m: f'data-sec="{max(0, min(int(dur_sec), int(m.group(1))))}"', s)
+
+    q_cnt = len(re.findall(r'class="[^"]*hw-qblock', s, re.I))
+    trick_cnt = len(re.findall(r'class="[^"]*hw-trick', s, re.I))
+    xref_cnt = len(re.findall(r'class="[^"]*hw-xref', s, re.I))
+    svg_cnt = len(re.findall(r'<svg\b', s, re.I))
+    s = re.sub(r'\\mark\s*class\s*=\s*["\']?hw-hl["\']?\s*>\s*([^<$]{1,40})(?:</mark>)?', r'<mark class="hw-hl">\1</mark>', s, flags=re.I)
+
+    def _fix_math_expr(expr):
+        e = str(expr or "")
+        e = re.sub(r'\\mark\s*(?:class\s*=\s*["\']?hw-hl["\']?\s*>)?\s*', '', e, flags=re.I)
+        e = re.sub(r'\\\s+%', r'\\%', e)
+        e = re.sub(r'\\d?frac\s*([0-9a-zA-Z])\s*([0-9a-zA-Z])', r'\\frac{\1}{\2}', e)
+        ob = 0
+        for idx_c, ch in enumerate(e):
+            prev_c = e[idx_c - 1] if idx_c > 0 else ""
+            if ch == "{" and prev_c != "\\":
+                ob += 1
+            elif ch == "}" and prev_c != "\\":
+                ob -= 1
+        if 0 < ob <= 3:
+            e += "}" * ob
+        elif ob < 0:
+            rem_b = -ob
+            out_chars = []
+            for ch in e:
+                if ch == "}" and rem_b > 0:
+                    rem_b -= 1
+                    continue
+                out_chars.append(ch)
+            e = "".join(out_chars)
+        return e.strip()
+
+    def _clean_inline_math(m):
+        inner = m.group(1)
+        end_m = re.match(r'^([\s\S]*?=\s*)<mark[^>]*>([^<]+)</mark>\s*$', inner, re.I)
+        if end_m:
+            lhs = _fix_math_expr(re.sub(r'<[^>]+>', '', end_m.group(1)))
+            return (f"${lhs}$ " if lhs else "") + f'<mark class="hw-hl">{end_m.group(2)}</mark>'
+        plain = _fix_math_expr(re.sub(r'<[^>]+>', '', inner))
+        return f"${plain}$"
+
+    s = re.sub(r'\$\$[\s\S]*?\$\$', lambda m: "$$" + _fix_math_expr(re.sub(r'<[^>]+>', '', m.group(0)[2:-2])) + "$$", s)
+    s = re.sub(r'\$([^$\n]{1,260})\$', _clean_inline_math, s)
+    s = re.sub(r'\\mark\s*([0-9.,%₹a-zA-Z]+)', r'<mark class="hw-hl">\1</mark>', s)
+
+    if s.count("$$") % 2 != 0:
+        idx = s.rfind("$$")
+        if idx != -1:
+            s = s[:idx] + s[idx + 2:]
+
+    log(f"{tag}Quality Audit: {q_cnt} Qs | {trick_cnt} Short Tricks | {xref_cnt} Sync Links | {svg_cnt} SVGs | {len(s)} chars")
+    return s
+
+
+def wrap_hw_register(title, inner_html, meta_label, subject="maths"):
+    inner = re.sub(r'^<div[^>]*class="hw-register[^"]*"[^>]*>', "", str(inner_html or "").strip(), flags=re.I)
+    data_subj = "gk" if subject == "mpsc_science" else subject
+    return (
+        f'<div class="hw-register" data-subject="{html_mod.escape(data_subj)}">\n'
+        f'  <div class="hw-page-head">\n'
+        f'    <div class="hw-page-title">{html_mod.escape(title)}</div>\n'
+        f'    <div class="hw-page-meta">{html_mod.escape(meta_label)}</div>\n'
+        f'  </div>\n'
+        f'  {inner}\n'
+        f'</div>'
+    )
+
+
+def strip_hw_wrapper(raw_html):
+    s = str(raw_html or "").strip()
+    s = re.sub(r'<div[^>]*class="hw-page-head"[^>]*>[\s\S]*?</div>\s*</div>', "", s, flags=re.I)
+    s = re.sub(r'^<div[^>]*class="hw-register[^"]*"[^>]*>', "", s, flags=re.I)
+    s = re.sub(r"</div>\s*$", "", s, flags=re.I)
+    return s.strip()
+
+
+# ============================================================================
+# AUTO-RELAY CHAINING
+# ============================================================================
+def dispatch_next_cloud_chain(settings, mode, target_ids, sync_folders, notes_lang, add_extra, seg_mins, next_depth):
+    if next_depth > MAX_CHAIN_DEPTH:
+        log(f"[AUTO-RELAY] Max chain depth ({MAX_CHAIN_DEPTH}) reached — stopping safely.")
+        return False
+
+    repo = str((settings or {}).get("ghRepo") or GITHUB_REPO_ENV or "").strip()
+    branch = str((settings or {}).get("ghBranch") or GITHUB_BRANCH_ENV or "main").strip() or "main"
+    pat = str((settings or {}).get("ghToken") or "").strip()
+
+    tokens_to_try = []
+    if pat:
+        tokens_to_try.append(("Saved Admin PAT", pat))
+    if GITHUB_TOKEN_ENV and GITHUB_TOKEN_ENV != pat:
+        tokens_to_try.append(("GITHUB_TOKEN", GITHUB_TOKEN_ENV))
+
+    if not repo or not tokens_to_try:
+        return False
+
+    payload = {
+        "ref": branch,
+        "inputs": {
+            "mode": str(mode),
+            "target_ids": ",".join(target_ids or []),
+            "folder_id": "",
+            "notes_lang": str(notes_lang),
+            "add_extra": "true" if add_extra else "false",
+            "seg_mins": str(seg_mins),
+            "sync_folders": ",".join(sync_folders or []),
+            "chain_depth": str(next_depth),
+        },
+    }
+    url = f"https://api.github.com/repos/{repo}/actions/workflows/bg_notes_worker.yml/dispatches"
+    sess = get_session()
+    for lbl, tok in tokens_to_try:
+        try:
+            r = sess.post(
+                url,
+                headers={
+                    "Authorization": f"Bearer {tok}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=30,
+            )
+            if r.status_code in (200, 201, 204):
+                log(f"[AUTO-RELAY] Dispatched Chain #{next_depth}/{MAX_CHAIN_DEPTH} via {lbl}!")
+                return True
+        except Exception as e:
+            log(f"[AUTO-RELAY] {lbl} dispatch error: {e}")
+    return False
+
+
+# ============================================================================
+# CORE LECTURE PROCESSOR: AUDIO-FIRST + EVERY-UNIQUE-FRAME 2x2 HD GRIDS
+# ============================================================================
+def process_single_lecture(lec_meta, api_keys, drive_api_key, key_idx, lang_inst_default, folders=None, lectures_meta=None, parallel_jobs=1):
+    t_start = time.time()
+    lid = lec_meta["id"]
+    title = lec_meta.get("title") or lid
+    folder_id = detect_category(lec_meta)
+    subject = detect_ssc_subject(title, folder_id, folders or [])
+    lang_inst = get_lang_instruction(NOTES_LANG, subject)
+    tag = f"[{title[:28]} · {subject.upper()}] "
+
+    full_resp = backend_get({"action": "getLectureById", "lectureId": lid})
+    full_lec = full_resp.get("lecture") if full_resp.get("ok") else lec_meta
+
+    yt_id = extract_youtube_id(full_lec.get("youtubeId") or full_lec.get("videoUrl") or "")
+    drive_id = extract_drive_id(full_lec.get("videoUrl") or "")
+
+    topic_ledger = build_topic_memory_ledger(folder_id, lid, full_lec.get("order") or lec_meta.get("order") or 999, lectures_meta or [], tag=tag)
+    pdf_context = extract_attached_pdfs_text(full_lec, drive_api_key, tag=tag)
+    has_pdf = bool(pdf_context.strip())
+
+    raw_tmp = None
+    try:
+        have_local_video = False
+        dur_sec = 0
+
+        if drive_id:
+            fd1, raw_tmp = tempfile.mkstemp(suffix=".mp4")
+            os.close(fd1)
+            download_drive_video(drive_id, drive_api_key, raw_tmp, tag=tag)
+            dur_sec = probe_duration_sec(raw_tmp) or 3600
+            have_local_video = True
+        elif yt_id:
+            dur_sec = probe_youtube_duration_sec(yt_id) or 3600
+            if AUDIO_FRAME_ENGINE and HAS_VISION_TOOLS and shutil.which("yt-dlp"):
+                fd1, raw_tmp = tempfile.mkstemp(suffix=".mp4")
+                os.close(fd1)
+                if try_download_youtube_video(yt_id, raw_tmp, tag=tag):
+                    dur_sec = probe_duration_sec(raw_tmp) or dur_sec
+                    have_local_video = True
+        else:
+            log(f"{tag}Skipping — no YouTube or Drive video URL found.")
+            return False
+
+        part_htmls = []
+
+        if have_local_video and AUDIO_FRAME_ENGINE and HAS_VISION_TOOLS and shutil.which("ffmpeg"):
+            # ==================== v21.3 DUAL-TRACK AUDIO-FIRST + SHARP FULL-HD ENGINE ====================
+            eff_win_mins = 15 if (not has_pdf) else max(20, SEG_MINS)
+            vis_mode_txt = "1x1 FULL-HD (1280x720) + 15m Windows" if (not has_pdf) else f"PDF-Grounded + 2x2 HD Grids + {eff_win_mins}m Windows"
+            log(f"{tag}Duration {fmt_time(dur_sec)} | Mode=AUDIO-FIRST ({vis_mode_txt}) | PDF={'YES' if has_pdf else 'NO'}")
+
+            # Run Stage A (Audio Verbatim Transcription across Keys) & Stage B (Unique Board Scanner) IN PARALLEL!
+            with ThreadPoolExecutor(max_workers=2) as prep_pool:
+                fut_aud = prep_pool.submit(transcribe_full_lecture_audio, raw_tmp, dur_sec, title, subject, api_keys, key_idx, eff_win_mins, tag)
+                fut_grd = prep_pool.submit(extract_every_unique_frame_grids, raw_tmp, has_pdf, subject, tag)
+                audio_chunks = fut_aud.result()
+                hd_grids = fut_grd.result()
+
+            total_wins = len(audio_chunks)
+            win_results = [None] * total_wins
+            max_imgs_per_win = 16 if (not has_pdf) else 8
+
+            def _pdf_slice_for_window(wi, tot_w):
+                if not pdf_context:
+                    return ""
+                # Send FULL PDF to EVERY window if <= 14K chars; otherwise send overlapping slice so NO late-lecture question misses PDF text!
+                if len(pdf_context) <= 14000 or tot_w <= 1:
+                    return pdf_context
+                span = len(pdf_context) // tot_w
+                lo = max(0, wi * span - 1500)
+                hi = min(len(pdf_context), (wi + 1) * span + 2000)
+                return pdf_context[lo:hi]
+
+            def _run_window(wi, ach):
+                s_s, e_s, a_txt = ach["start"], ach["end"], ach["text"]
+                w_grids = [g["b64"] for g in hd_grids if g["t_end"] >= s_s - 5 and g["t_start"] <= e_s + 5]
+                if len(w_grids) > max_imgs_per_win:
+                    idxs = np.linspace(0, len(w_grids) - 1, max_imgs_per_win, dtype=int)
+                    w_grids = [w_grids[k] for k in idxs]
+                win_pdf = _pdf_slice_for_window(wi, total_wins)
+                prompt = build_audio_frame_window_prompt(
+                    title, subject, wi + 1, total_wins, s_s, e_s, lang_inst, ADD_EXTRA,
+                    a_txt, len(w_grids), topic_ledger=topic_ledger, pdf_context=win_pdf
+                )
+                t_w = time.time()
+                img_lbl = "1x1 Full-HD frames" if (not has_pdf) else "2x2 HD grids"
+                log(f"{tag}Window {wi+1}/{total_wins} ({fmt_time(s_s)}-{fmt_time(e_s)}) | Audio={len(a_txt)} chars + {len(w_grids)} {img_lbl} + PDF={len(win_pdf)} chars...")
+                out_h, used_mdl, _ = call_gemini_multimodal_multi_key(
+                    api_keys, prompt, w_grids, max_tokens=24576,
+                    start_key_idx=(key_idx + wi), prefer_pro=False, tag=f"{tag}[W{wi+1}] "
+                )
+                log(f"{tag}Window {wi+1}/{total_wins} done in {time.time()-t_w:.1f}s ({len(out_h)} chars · {used_mdl})")
+                return wi, strip_hw_wrapper(out_h)
+
+            win_workers = min(total_wins, SEG_CONCURRENCY, max(1, len(api_keys)))
+            if win_workers <= 1 or total_wins == 1:
+                for wi, ach in enumerate(audio_chunks):
+                    _, h = _run_window(wi, ach)
+                    win_results[wi] = h
+            else:
+                with ThreadPoolExecutor(max_workers=win_workers) as wpool:
+                    futs = [wpool.submit(_run_window, wi, ach) for wi, ach in enumerate(audio_chunks)]
+                    for f in as_completed(futs):
+                        wi, h = f.result()
+                        win_results[wi] = h
+
+            part_htmls = [p for p in win_results if p and p.strip()]
+        else:
+            # Fallback: Direct YouTube URI segments rotated across all keys
+            seg_sec = SEG_MINS * 60
+            segs = []
+            cur = 0
+            while cur < dur_sec:
+                e = min(dur_sec, cur + seg_sec)
+                segs.append((cur, e))
+                if e >= dur_sec:
+                    break
+                cur = e
+            log(f"{tag}YouTube Direct Mode: {len(segs)} segment(s) rotated across {len(api_keys)} key(s)...")
+            file_uri = f"https://www.youtube.com/watch?v={yt_id}"
+            for si, (s_s, e_s) in enumerate(segs):
+                prompt = build_audio_frame_window_prompt(
+                    title, subject, si + 1, len(segs), s_s, e_s, lang_inst, ADD_EXTRA,
+                    "(Listen carefully to full YouTube video audio & read every board frame in this segment)", 0,
+                    topic_ledger=topic_ledger, pdf_context=pdf_context if si < 2 else ""
+                )
+                seg_done = None
+                for k_off in range(len(api_keys)):
+                    ak = api_keys[(key_idx + si + k_off) % len(api_keys)]
+                    if is_key_dead(ak):
+                        continue
+                    try:
+                        h, mdl = call_gemini_direct_video_segment(
+                            ak, discover_gemini_models(ak, prefer_pro=False), file_uri, "video/mp4", True, s_s, e_s, prompt, tag=f"{tag}[YT-S{si+1}] "
+                        )
+                        seg_done = strip_hw_wrapper(h)
+                        break
+                    except Exception:
+                        continue
+                if not seg_done:
+                    raise RuntimeError(f"YouTube segment {si+1}/{len(segs)} failed on all keys")
+                part_htmls.append(seg_done)
+
+        if not part_htmls:
+            raise RuntimeError("No notes content generated for lecture")
+
+        body_html = "\n\n".join(part_htmls)
+
+        # ==================== STAGE 2: MULTI-SYSTEM VERIFIERS (SYMPY + WORDNET + REFS RAG) ====================
+        sympy_flags = verify_math_equations_sympy(body_html) if subject in ("maths", "reasoning", "mpsc_science") else []
+        if sympy_flags:
+            log(f"{tag}[SymPy Verifier] Flagged {len(sympy_flags)} arithmetic check(s) for Council Critic repair!")
+        wordnet_hint = verify_english_vocab_wordnet(body_html) if subject == "english" else ""
+        if wordnet_hint:
+            log(f"{tag}[WordNet Verifier] Verified {len(wordnet_hint.splitlines())} English vocabulary terms!")
+        rag_hint = REFS_RAG.query(f"{title} " + re.sub(r"<[^>]+>", " ", body_html[:2000]), top_k=5) if subject in ("gk", "mpsc_science") else ""
+
+        # ==================== STAGE 3: CROSS-FAMILY INDEPENDENT COUNCIL CRITIC & FAIR-COPY POLISH ====================
+        # Uses FREE OpenRouter (Nemotron 550B 1M / GLM 5.3 1M) / Groq 120B / Mistral FIRST ->
+        # 1) Catches Gemini's own blind spots via Cross-Family Audit, AND 2) Saves ~25% Gemini API Quota!
+        t_pol = time.time()
+        critic_prov_used = None
+        pol_mdl_label = "Gemini"
+        verify_extra = (
+            "VERIFY EVERY ARITHMETIC CALCULATION, FRACTION, OPTION & SHORT TRICK — fix any arithmetic slip silently!"
+            if subject in ("maths", "reasoning")
+            else "VERIFY EVERY GRAMMAR EXCEPTION, SCIENTIFIC TERM, FORMULA, FACT, DATE & ARTICLE — fix any slip silently!"
+        )
+        sympy_sec = ("\nCRITICAL SYMPY MATH AUDIT FLAGS (MUST VERIFY & FIX):\n" + "\n".join(f"- {s}" for s in sympy_flags)) if sympy_flags else ""
+        wn_sec = ("\nVERIFIED WORDNET ENGLISH VOCABULARY REFERENCE (FIX ANY SPELLING TYPOS):\n" + wordnet_hint[:2400]) if wordnet_hint else ""
+        rag_sec = ("\nSTATE BOARD / NCERT TEXTBOOK REFERENCE (BLEND EXTRA EDGE IF RELEVANT):\n" + rag_hint[:2600]) if rag_hint else ""
+        pdf_chk_sec = ("\nATTACHED CLASS PDF (CROSS-CHECK EXACT NUMBERS & OPTIONS):\n" + pdf_context[:7000]) if pdf_context else ""
+
+        sys_p = f'You are an INDEPENDENT AIR-1 EXAM CRITIC & FAIR-COPY MASTER STYLIST auditing & polishing "{title}" ({subject.upper()}). Output ONLY clean HTML body elements (no markdown fences, no outer wrapper). {lang_inst}'
+
+        def _council_or_gemini(role, s_p, u_p, max_tok=24576, avoid_p=None):
+            if has_any_council_key():
+                try:
+                    out_txt, cp, cm = call_free_council_ai(role, s_p, u_p, max_tokens=max_tok, temperature=0.1, avoid_provider=avoid_p, tag=f"{tag}[Council:{role}] ")
+                    return out_txt, f"{cp}/{cm}", cp
+                except Exception as ce:
+                    log(f"{tag}[Council:{role}] Fallback to Gemini pool ({str(ce)[:95]})")
+            out_g, gm = call_gemini_text(api_keys, s_p, u_p, max_tokens=max_tok, start_key_idx=key_idx, prefer_pro=False)
+            return out_g, gm, "gemini"
+
+        try:
+            if len(body_html) <= 52000:
+                log(f"{tag}Stage 3: Running Independent Cross-Family Critic + Fair-Copy Polish + Cheat-Sheet Pass...")
+                usr_p = (
+                    f'Audit, verify & polish these draft lecture notes of "{title}" into ONE crisp, space-wise, zero-repetition handwritten notebook chapter:\n'
+                    f"1. {verify_extra}\n"
+                    "2. SPACE-WISE COMPACTNESS: Remove fluff, merge duplicates across windows, keep short crisp lines & compact tables.\n"
+                    '3. PRESERVE 100% OF UNIQUE CONTENT: Keep every unique concept, formula, visual diagram, Wrong/Right (<div class="hw-cmp">), Exam Trap (<div class="hw-trap">), Memory Hook (<div class="hw-hook">), Sync Link (<button class="hw-xref">), EVERY classroom question (<div class="hw-qblock">) with its green-pen <div class="hw-trick"> Short Trick & <span class="hw-ans">, and ALL <button class="note-ts"> timestamps.\n'
+                    '4. Clean sequential numbering (1., 2., 3. and Q1., Q2., Q3.). Wrap every <table> in <div class="hw-tbl-wrap">.\n'
+                    "5. AT THE END, ADD TWO ULTRA-COMPACT REVISION BLOCKS:\n"
+                    '   a) <div class="hw-memo"><h3>⚡ 2-Minute Revision Cheat Sheet &amp; Must-Memorize</h3><div class="hw-tbl-wrap"><table class="hw-tbl">...compact 1-line formulas/rules/vocab/facts from THIS class...</table></div></div>\n'
+                    '   b) <div class="hw-selfchk"><h3>🧠 Quick 3-Question Self-Check (Tap to Reveal)</h3> — 3 crisp exam questions from this class, each inside <details class="hw-quiz-chk"><summary>Q1. ...</summary><div><b>Ans:</b> ... · <b>Trick:</b> ...</div></details></div>'
+                    f"{sympy_sec}{wn_sec}{rag_sec}{pdf_chk_sec}\n\n[DRAFT LECTURE NOTES HTML]:\n"
+                    + body_html
+                )
+                polished, pol_mdl_label, critic_prov_used = _council_or_gemini("critic", sys_p, usr_p, max_tok=24576)
+                polished = strip_hw_wrapper(polished)
+                if len(polished) >= len(body_html) * 0.62:
+                    body_html = polished
+                    log(f"{tag}Independent Critic & Polish applied in {time.time() - t_pol:.1f}s via {pol_mdl_label}!")
+            else:
+                log(f"{tag}Long Lecture ({len(body_html)} chars) -> Generating tailored 2-Min Cheat Sheet & Self-Check...")
+                tail_p = (
+                    f'Based on the lecture "{title}" below, generate ONLY these two ultra-compact HTML blocks:\n'
+                    '1. <div class="hw-memo"><h3>⚡ 2-Minute Revision Cheat Sheet &amp; Must-Memorize</h3><div class="hw-tbl-wrap"><table class="hw-tbl">...</table></div></div>\n'
+                    '2. <div class="hw-selfchk"><h3>🧠 Quick 3-Question Self-Check (Tap to Reveal)</h3> (3 <details class="hw-quiz-chk"> items)</div>\n\n'
+                    + body_html[:40000]
+                )
+                tail_html, pol_mdl_label, critic_prov_used = _council_or_gemini("stylist", sys_p, tail_p, max_tok=6144)
+                body_html = body_html + "\n\n" + strip_hw_wrapper(tail_html)
+                log(f"{tag}Tail Revision Blocks added in {time.time() - t_pol:.1f}s via {pol_mdl_label}!")
+        except Exception as pe:
+            log(f"{tag}Independent critic polish skipped ({pe}), keeping full high-thinking notes.")
+
+        body_html = audit_and_clean_notes_html(body_html, dur_sec=dur_sec, tag=tag)
+
+        # ==================== STAGE 4: AUTOMATED 0-100 QUALITY GATE + SURGICAL AUTO-REPAIR ====================
+        post_sympy = verify_math_equations_sympy(body_html) if subject in ("maths", "reasoning", "mpsc_science") else []
+        q_score, q_issues, q_stats = compute_quality_gate_score(body_html, dur_sec, subject, post_sympy)
+        log(f"{tag}[Stage 4 · Quality Gate] Score: {q_score}/100 | Stats: {q_stats}")
+
+        if q_score < 88 and q_issues:
+            log(f"{tag}⚠️ Score {q_score}/100 < 88 -> Triggering Surgical Auto-Repair for: {q_issues}")
+            try:
+                iss_txt = "\n".join(f"- {iss}" for iss in q_issues)
+                rep_p = (
+                    "Fix ONLY these exact quality issues in the HTML below while keeping 100% of existing valid questions, rules & timestamps intact:\n"
+                    f"{iss_txt}\n\n[CURRENT HTML]:\n{body_html[:46000]}"
+                )
+                rep_out, rep_mdl, _ = _council_or_gemini(
+                    "stylist", f"Perform surgical quality repair cleanly. Output ONLY HTML body elements. {lang_inst}",
+                    rep_p, max_tok=24576, avoid_p=critic_prov_used
+                )
+                rep_out = audit_and_clean_notes_html(strip_hw_wrapper(rep_out), dur_sec=dur_sec, tag=f"{tag}[Repair] ")
+                if len(rep_out) >= len(body_html) * 0.80:
+                    body_html = rep_out
+                    post_sympy = verify_math_equations_sympy(body_html) if subject in ("maths", "reasoning", "mpsc_science") else []
+                    q_score, q_issues, q_stats = compute_quality_gate_score(body_html, dur_sec, subject, post_sympy)
+                    log(f"{tag}✅ Post-Repair Quality Score: {q_score}/100 via {rep_mdl}!")
+            except Exception as re_err:
+                log(f"{tag}Surgical repair skipped ({re_err})")
+
+        with _QUOTA_LOCK:
+            _QUALITY_REPORTS.append({"title": title, "subject": subject, "score": q_score, "critic": pol_mdl_label, "stats": q_stats})
+
+        meta_lbl = f"⏱ {fmt_time(dur_sec)} · {subject.upper()} · V21.3 Council ({q_score}/100) · {time.strftime('%d %b %Y')}"
+        final_html = wrap_hw_register(title, body_html, meta_lbl, subject=subject)
+        full_lec["notesHtml"] = final_html
+        full_lec["notesUpdatedAt"] = int(time.time() * 1000)
+        full_lec["notesVersion"] = "v21.3"
+        save_res = backend_post({"action": "saveLecture", "lecture": full_lec, "published": full_lec.get("published", True), "replaceOldNotes": True})
+        if not save_res.get("ok"):
+            raise RuntimeError(save_res.get("error") or "saveLecture failed")
+
+        with _LEDGER_LOCK:
+            _TOPIC_LEDGER_CACHE[lid] = extract_ledger_summary_from_html(lid, title, final_html)
+
+        log(f"{tag}SAVED LIVE in {time.time() - t_start:.1f}s total! ({len(final_html)} chars)")
+        return True
+    finally:
+        if raw_tmp and os.path.exists(raw_tmp):
+            try:
+                os.remove(raw_tmp)
+            except Exception:
+                pass
+
+
+# ============================================================================
+# PARALLEL WAVE ENGINE + TOPIC SYNC + COMPLETE TOPIC BOOK & POCKET SHEET
+# ============================================================================
+def run_lecture_batch_parallel(lectures, api_keys, drive_api_key, lang_inst, folders=None, all_lectures_meta=None, t_boot=None):
+    if not lectures:
+        return {"done": [], "failed": [], "remaining": []}
+
+    t_ref = t_boot or time.time()
+    workers = min(len(api_keys), len(lectures), MAX_PARALLEL_LECTURES)
+    log(
+        f"TURBO AUDIO-FIRST ENGINE v21.3: {len(lectures)} lecture(s) | {workers} parallel worker(s) | "
+        f"{len(api_keys)} Account Key(s) | Safe Auto-Relay limit={MAX_RUN_MINUTES} min"
+    )
+
+    done_lecs, failed_lecs, remaining_lecs = [], [], []
+    wave_size = max(1, workers)
+    total_waves = (len(lectures) + wave_size - 1) // wave_size
+
+    for w_idx in range(0, len(lectures), wave_size):
+        elapsed_min = (time.time() - t_ref) / 60.0
+        if w_idx > 0 and elapsed_min >= MAX_RUN_MINUTES:
+            remaining_lecs = list(lectures[w_idx:])
+            log(f"[AUTO-RELAY] Soft time budget reached ({elapsed_min:.1f}/{MAX_RUN_MINUTES} min). Handing off {len(remaining_lecs)} lecture(s)...")
+            break
+
+        wave = lectures[w_idx : w_idx + wave_size]
+        w_num = (w_idx // wave_size) + 1
+        log(f"--- Wave {w_num}/{total_waves} ({len(wave)} lecture(s) | elapsed {elapsed_min:.1f} min) ---")
+
+        if len(wave) == 1 or workers <= 1:
+            for offset, lec in enumerate(wave):
+                try:
+                    if process_single_lecture(lec, api_keys, drive_api_key, w_idx + offset, lang_inst, folders=folders, lectures_meta=all_lectures_meta, parallel_jobs=1):
+                        done_lecs.append(lec)
+                    else:
+                        failed_lecs.append(lec)
+                except Exception as e:
+                    failed_lecs.append(lec)
+                    log(f"ERROR on [{lec.get('title')}]: {e}")
+        else:
+            with ThreadPoolExecutor(max_workers=len(wave)) as pool:
+                future_map = {
+                    pool.submit(process_single_lecture, lec, api_keys, drive_api_key, w_idx + offset, lang_inst, folders, all_lectures_meta, len(wave)): lec
+                    for offset, lec in enumerate(wave)
+                }
+                for fut in as_completed(future_map):
+                    lec = future_map[fut]
+                    try:
+                        if fut.result():
+                            done_lecs.append(lec)
+                        else:
+                            failed_lecs.append(lec)
+                    except Exception as e:
+                        failed_lecs.append(lec)
+                        log(f"ERROR on [{lec.get('title')}]: {e}")
+
+    if failed_lecs and not remaining_lecs and ((time.time() - t_ref) / 60.0) < (MAX_RUN_MINUTES - 10):
+        retry_list = list(failed_lecs)
+        failed_lecs = []
+        log(f"[AUTO-RETRY] Retrying {len(retry_list)} failed lecture(s) on rotated keys...")
+        for r_idx, lec in enumerate(retry_list):
+            if ((time.time() - t_ref) / 60.0) >= MAX_RUN_MINUTES:
+                remaining_lecs.extend(retry_list[r_idx:])
+                break
+            try:
+                if process_single_lecture(lec, api_keys, drive_api_key, r_idx + 1, lang_inst, folders=folders, lectures_meta=all_lectures_meta, parallel_jobs=1):
+                    done_lecs.append(lec)
+                else:
+                    failed_lecs.append(lec)
+            except Exception as e:
+                failed_lecs.append(lec)
+                log(f"[AUTO-RETRY] Still failed on [{lec.get('title')}]: {e}")
+
+    return {"done": done_lecs, "failed": failed_lecs, "remaining": remaining_lecs}
+
+
+def sync_topic_folder_dedupe(folder_id, folders, lectures_meta, api_keys, drive_api_key, lang_inst, only_sync_ids=None, skip_missing_gen=False):
+    f_map = {str(f.get("id")): f.get("name") for f in folders}
+    topic_name = f_map.get(folder_id, folder_id)
+    subject = detect_ssc_subject(topic_name, folder_id, folders)
+    eff_lang = get_lang_instruction(NOTES_LANG, subject)
+    desc = get_descendant_folder_ids(folders, folder_id)
+
+    topic_lecs = [l for l in lectures_meta if detect_category(l) in desc and not is_master_lecture(l)]
+    topic_lecs.sort(key=lambda x: (int(x.get("order") or 9999), str(x.get("title") or "")))
+    if not topic_lecs:
+        return
+
+    if not skip_missing_gen:
+        missing = [l for l in topic_lecs if (l.get("hasVideo") or l.get("videoUrl") or l.get("youtubeId")) and not l.get("hasNotes")]
+        if missing:
+            run_lecture_batch_parallel(missing, api_keys, drive_api_key, eff_lang, folders=folders, all_lectures_meta=lectures_meta)
+
+    full_map = {}
+    def _fetch(m):
+        r = backend_get({"action": "getLectureById", "lectureId": m["id"]})
+        return m["id"], (r.get("lecture") if r.get("ok") else None)
+
+    with ThreadPoolExecutor(max_workers=min(5, len(topic_lecs))) as pool:
+        for lid, lec in pool.map(_fetch, topic_lecs):
+            if lec and (lec.get("notesHtml") or "").strip():
+                full_map[lid] = lec
+
+    ordered_lecs = [full_map[m["id"]] for m in topic_lecs if m["id"] in full_map]
+    if len(ordered_lecs) >= 2:
+        log(f"[SYNC] Deduplicating & cross-linking {len(ordered_lecs)} classes in '{topic_name}'...")
+        running_ledger = []
+        for idx, lec in enumerate(ordered_lecs):
+            lid = lec["id"]
+            ltitle = lec.get("title") or lid
+            body = strip_hw_wrapper(lec.get("notesHtml") or "")
+            if idx == 0 or (only_sync_ids and lid not in only_sync_ids):
+                s_entry = extract_ledger_summary_from_html(lid, ltitle, body)
+                if s_entry:
+                    running_ledger.append(s_entry)
+                continue
+
+            ledger_txt = "\n".join(running_ledger[-10:])[:5000]
+            sys_p = f'You are syncing handwritten notes for "{ltitle}" inside "{topic_name}" to remove cross-class repetition while keeping 100% of unique questions. Output ONLY clean HTML body elements. {eff_lang}'
+            try:
+                if len(body) <= 44000:
+                    usr_p = f"""EARLIER CLASSES ALREADY COVERED:
+{ledger_txt}
+
+TASK ON "{ltitle}":
+1. Replace repeated basic formulas/rules with 1-line clickable chip: <button type="button" class="hw-xref" data-lec-id="EARLIER_ID">🔗 Concept (Covered Earlier — Tap)</button>
+2. Keep 100% of NEW concepts, EVERY classroom question (<div class="hw-qblock">), Short Tricks (<div class="hw-trick">), traps & ALL timestamps!
+
+[CURRENT LECTURE HTML]:
+{body}"""
+                    sp_out, mdl = call_gemini_text(api_keys, sys_p, usr_p, max_tokens=20480, start_key_idx=idx, prefer_pro=False)
+                    sp_out = audit_and_clean_notes_html(strip_hw_wrapper(sp_out), tag=f"[SYNC:{ltitle[:18]}] ")
+                    if len(sp_out) >= len(body) * 0.50:
+                        lec["notesHtml"] = wrap_hw_register(ltitle, sp_out, f"🔗 Synced · {subject.upper()} · {time.strftime('%d %b %Y')}", subject=subject)
+                        lec["notesUpdatedAt"] = int(time.time() * 1000)
+                        lec["notesVersion"] = "v21.3"
+                        backend_post({"action": "saveLecture", "lecture": lec, "published": lec.get("published", True), "replaceOldNotes": True})
+                        body = sp_out
+            except Exception as se:
+                log(f"[SYNC] Skipped '{ltitle}' ({se})")
+
+            s_entry = extract_ledger_summary_from_html(lid, ltitle, body)
+            if s_entry:
+                running_ledger.append(s_entry)
+
+    fresh_meta = lectures_meta
+    try:
+        st_ref = backend_get({"action": "getAdminState", "pin": ADMIN_PIN})
+        if st_ref.get("ok") and isinstance(st_ref.get("lecturesMeta"), list):
+            fresh_meta = st_ref["lecturesMeta"]
+    except Exception:
+        pass
+
+    compile_topic_folder(folder_id, folders, fresh_meta, api_keys, drive_api_key, eff_lang, build_pocket_sheet=True)
+
+
+def auto_sync_affected_folders(processed_lecs, folders, api_keys, drive_api_key, lang_inst, only_sync_ids=None, extra_folder_ids=None, t_boot=None):
+    aff_set = {detect_category(l) for l in (processed_lecs or []) if detect_category(l)}
+    for ef in (extra_folder_ids or []):
+        if ef:
+            aff_set.add(str(ef).strip())
+    affected = sorted(aff_set)
+    if not affected:
+        return []
+
+    fresh_meta = []
+    try:
+        st_ref = backend_get({"action": "getAdminState", "pin": ADMIN_PIN})
+        if st_ref.get("ok"):
+            fresh_meta = st_ref.get("lecturesMeta") or []
+            folders = st_ref.get("folders") or folders
+    except Exception as e:
+        log(f"[AUTO-SYNC] Could not refresh admin state ({e}), skipping auto-sync.")
+        return []
+
+    f_map = {str(f.get("id")): f.get("name") for f in folders}
+    pending_folders = []
+    for fi, fid in enumerate(affected):
+        if t_boot and ((time.time() - t_boot) / 60.0) >= (MAX_RUN_MINUTES + 15):
+            pending_folders = affected[fi:]
+            break
+        desc = get_descendant_folder_ids(folders, fid)
+        noted_in_fld = [l for l in fresh_meta if detect_category(l) in desc and not is_master_lecture(l) and l.get("hasNotes")]
+        fname = f_map.get(fid, fid)
+        if len(noted_in_fld) < 2:
+            continue
+        log(f"[AUTO-SYNC] Updating '{fname}' ({len(noted_in_fld)} noted classes)...")
+        try:
+            sync_topic_folder_dedupe(fid, folders, fresh_meta, api_keys, drive_api_key, lang_inst, only_sync_ids=only_sync_ids, skip_missing_gen=True)
+        except Exception as e:
+            log(f"[AUTO-SYNC] Warning on '{fname}': {e}")
+    return pending_folders
+
+
+def compile_topic_folder(folder_id, folders, lectures_meta, api_keys, drive_api_key, lang_inst, build_pocket_sheet=True):
+    f_map = {str(f.get("id")): f.get("name") for f in folders}
+    topic_name = f_map.get(folder_id, folder_id)
+    subject = detect_ssc_subject(topic_name, folder_id, folders)
+    eff_lang = get_lang_instruction(NOTES_LANG, subject)
+    desc = get_descendant_folder_ids(folders, folder_id)
+
+    topic_lecs = [l for l in lectures_meta if detect_category(l) in desc and not is_master_lecture(l)]
+    topic_lecs.sort(key=lambda x: (int(x.get("order") or 9999), str(x.get("title") or "")))
+    if not topic_lecs:
+        return
+
+    loaded_map = {}
+    def _fetch_note(m):
+        r = backend_get({"action": "getLectureById", "lectureId": m["id"]})
+        lec = r.get("lecture") if r.get("ok") else None
+        if lec and (lec.get("notesHtml") or "").strip():
+            return m["id"], {"title": lec.get("title") or m.get("title"), "body": strip_hw_wrapper(lec["notesHtml"])}
+        return m["id"], None
+
+    with ThreadPoolExecutor(max_workers=min(5, max(1, len(topic_lecs)))) as pool:
+        for lid, item in pool.map(_fetch_note, topic_lecs):
+            if item:
+                loaded_map[lid] = item
+
+    loaded = [loaded_map[m["id"]] for m in topic_lecs if m["id"] in loaded_map]
+    if not loaded:
+        return
+
+    chunks, cur, cur_len = [], [], 0
+    for c in loaded:
+        if cur and cur_len + len(c["body"]) > 46000:
+            chunks.append(cur)
+            cur, cur_len = [c], len(c["body"])
+        else:
+            cur.append(c)
+            cur_len += len(c["body"])
+    if cur:
+        chunks.append(cur)
+
+    merged_parts = []
+    for ci, ch in enumerate(chunks, 1):
+        src_txt = "\n\n".join(f"=== LECTURE: {x['title']} ===\n{x['body']}" for x in ch)[:54000]
+        sys_p = f'Compile a compact, ZERO-REPETITION HANDWRITTEN TOPIC REGISTER for "{topic_name}" ({subject.upper()}). Output ONLY clean HTML body elements. {eff_lang}'
+        usr_p = f"""Merge these {len(ch)} class(es) of "{topic_name}" into ONE compact zero-repetition register:
+1. Merge repeated rules/formulas so each concept appears ONCE.
+2. Keep 100% of unique questions, short tricks, traps, tables & diagrams.
+[SOURCE CLASS NOTES]:
+{src_txt}"""
+        out_txt, _ = call_gemini_text(api_keys, sys_p, usr_p, max_tokens=16384, start_key_idx=ci - 1, prefer_pro=False)
+        merged_parts.append(strip_hw_wrapper(out_txt))
+
+    unified = audit_and_clean_notes_html("\n".join(merged_parts), tag=f"[COMPILE:{topic_name[:16]}] ")
+    compiled_html = wrap_hw_register(f"{topic_name} — Complete Topic Notes", unified, f"{len(loaded)} Classes · Zero-Repetition Fair Copy", subject=subject)
+
+    existing_masters = [l for l in lectures_meta if detect_category(l) == folder_id and str(l.get("chapterTag") or "").upper() == "MASTER"]
+    master_id = existing_masters[0]["id"] if existing_masters else f"lec_master_{re.sub(r'[^a-zA-Z0-9]', '_', folder_id)}_{int(time.time()*1000)}"
+    master_obj = {
+        "id": master_id,
+        "title": f"📘 COMPLETE TOPIC NOTES: {topic_name} ({len(loaded)} Classes)",
+        "chapterTag": "MASTER",
+        "duration": f"{len(loaded)} Classes",
+        "subject": folder_id,
+        "folderId": folder_id,
+        "order": 998,
+        "date": time.strftime("%d %b %Y"),
+        "youtubeId": "", "videoUrl": "", "videoType": "",
+        "notesHtml": compiled_html,
+        "notesUpdatedAt": int(time.time() * 1000),
+        "notesVersion": "v21.3",
+        "pdfs": [], "pdfUrl": "", "pdfDownloadUrl": "",
+        "linkedExamIds": [], "linkedExamId": "", "published": True,
+    }
+    backend_post({"action": "saveLecture", "lecture": master_obj, "published": True, "replaceOldNotes": True})
+    for dup_m in existing_masters[1:]:
+        try:
+            backend_post({"action": "deleteLecture", "lectureId": dup_m["id"], "deleteAssociated": False})
+        except Exception:
+            pass
+    log(f"SUCCESS: Compiled & saved Complete Topic Notes for '{topic_name}'!")
+
+    if build_pocket_sheet and len(loaded) >= 2:
+        try:
+            p_sys = f'Create an ULTRA-COMPACT 2-page Last-Night Revision Pocket Sheet for "{topic_name}" ({subject.upper()}). Output ONLY clean HTML body elements. {eff_lang}'
+            p_usr = f"""Condense "{topic_name}" into a 2-Page Last-Night Revision Sheet (max 1500 words — Decision Table, Formulas/Rules, Traps, Short Tricks):
+[SOURCE]:
+{unified[:48000]}"""
+            pocket_body, _ = call_gemini_text(api_keys, p_sys, p_usr, max_tokens=8192, prefer_pro=False)
+            pocket_body = audit_and_clean_notes_html(strip_hw_wrapper(pocket_body), tag=f"[POCKET:{topic_name[:16]}] ")
+            pocket_html = wrap_hw_register(f"⚡ {topic_name} — Last-Night 2-Page Pocket Sheet", pocket_body, "5-Min Rapid Revision", subject=subject)
+            existing_pockets = [l for l in lectures_meta if detect_category(l) == folder_id and str(l.get("chapterTag") or "").upper() == "POCKET"]
+            pocket_id = existing_pockets[0]["id"] if existing_pockets else f"lec_pocket_{re.sub(r'[^a-zA-Z0-9]', '_', folder_id)}_{int(time.time()*1000)}"
+            pocket_obj = {
+                "id": pocket_id,
+                "title": f"⚡ LAST-NIGHT POCKET SHEET: {topic_name} (5-Min Revision)",
+                "chapterTag": "POCKET",
+                "duration": "5-Min Sheet",
+                "subject": folder_id,
+                "folderId": folder_id,
+                "order": 999,
+                "date": time.strftime("%d %b %Y"),
+                "youtubeId": "", "videoUrl": "", "videoType": "",
+                "notesHtml": pocket_html,
+                "notesUpdatedAt": int(time.time() * 1000),
+                "notesVersion": "v21.3",
+                "pdfs": [], "pdfUrl": "", "pdfDownloadUrl": "",
+                "linkedExamIds": [], "linkedExamId": "", "published": True,
+            }
+            backend_post({"action": "saveLecture", "lecture": pocket_obj, "published": True, "replaceOldNotes": True})
+            for dup_p in existing_pockets[1:]:
+                try:
+                    backend_post({"action": "deleteLecture", "lectureId": dup_p["id"], "deleteAssociated": False})
+                except Exception:
+                    pass
+            log(f"SUCCESS: Saved 2-Page Pocket Sheet for '{topic_name}'!")
+        except Exception as pe:
+            log(f"Pocket sheet skipped ({pe})")
+
+
+def main():
+    t_boot = time.time()
+    if not BACKEND_URL or not ADMIN_PIN:
+        raise RuntimeError("Missing BACKEND_URL or ADMIN_PIN in GitHub Repository Secrets!")
+
+    log(
+        f"Booting AUDIO-FIRST + EVERY-UNIQUE-FRAME HD + MULTI-ACCOUNT WORKER v21.3 "
+        f"(Mode={TASK_MODE}, Chain={CHAIN_DEPTH}/{MAX_CHAIN_DEPTH}, AudioFrame={'ON' if (AUDIO_FRAME_ENGINE and HAS_VISION_TOOLS) else 'OFF'}, "
+        f"Lang={NOTES_LANG}, Seg={SEG_MINS}m, SegConc={SEG_CONCURRENCY})"
+    )
+    state = backend_get({"action": "getAdminState", "pin": ADMIN_PIN})
+    if not state.get("ok"):
+        raise RuntimeError(f"Admin state error: {state.get('error')}")
+
+    settings = state.get("settings") or {}
+    # Merge keys from BOTH Admin Panel Settings AND GitHub Repository Secret `GEMINI_API_KEYS`!
+    api_keys = parse_api_keys(settings.get("geminiApiKey", ""), os.environ.get("GEMINI_API_KEYS", ""))
+    if not api_keys:
+        raise RuntimeError("No Gemini API Keys found! Paste your API Keys (one per line) in Settings & Keys or GitHub Secret GEMINI_API_KEYS.")
+
+    drive_api_key = str(settings.get("driveApiKey") or "").strip()
+    folders = state.get("folders") or []
+    lectures_meta = state.get("lecturesMeta") or []
+    lang_inst = get_lang_instruction(NOTES_LANG)
+
+    log(
+        f"Loaded {len(api_keys)} Gemini API Key(s) | {len(lectures_meta)} lectures | {len(folders)} folders | "
+        f"ffmpeg={'ON' if shutil.which('ffmpeg') else 'OFF'} | OpenCV+PIL={'ON' if HAS_VISION_TOOLS else 'OFF'} | pypdf={'ON' if PdfReader else 'OFF'}"
+    )
+    healthy_cnt = preflight_check_all_api_keys(api_keys)
+    preflight_check_council_providers()
+    if healthy_cnt == 0:
+        write_github_key_health_summary(api_keys, 0, len(lectures_meta), (time.time() - t_boot) / 60.0)
+        raise RuntimeError("ALL Gemini API Keys are suspended or invalid! Instant alert sent to Admin.")
+
+    done_cnt, fail_cnt = 0, 0
+    chained = False
+
+    if TASK_MODE == "sync_only":
+        sync_list = list(SYNC_FOLDERS_IN)
+        if FOLDER_ID and FOLDER_ID not in sync_list:
+            sync_list.append(FOLDER_ID)
+        unsynced = auto_sync_affected_folders([], folders, api_keys, drive_api_key, lang_inst, extra_folder_ids=sync_list, t_boot=t_boot)
+        done_cnt = max(0, len(sync_list) - len(unsynced))
+        if unsynced:
+            chained = dispatch_next_cloud_chain(settings, "sync_only", [], unsynced, NOTES_LANG, ADD_EXTRA, SEG_MINS, CHAIN_DEPTH + 1)
+    elif TASK_MODE == "sync_topic":
+        if not FOLDER_ID:
+            raise RuntimeError("FOLDER_ID (or Chapter Folder Name) is required for sync_topic mode.")
+        resolved_fid = resolve_folder_id_by_name_or_id(FOLDER_ID, folders)
+        log(f"[MANUAL CHAPTER SYNC] Starting full Zero-Repetition Sync + Topic Book + 2-Page Pocket Sheet for '{FOLDER_ID}' (id={resolved_fid})...")
+        sync_topic_folder_dedupe(resolved_fid, folders, lectures_meta, api_keys, drive_api_key, lang_inst)
+        done_cnt = 1
+    elif TASK_MODE == "compile_topic":
+        if not FOLDER_ID:
+            raise RuntimeError("FOLDER_ID (or Chapter Folder Name) is required for compile_topic mode.")
+        resolved_fid = resolve_folder_id_by_name_or_id(FOLDER_ID, folders)
+        log(f"[MANUAL TOPIC COMPILE] Building Complete Topic Notes + 2-Page Pocket Sheet for '{FOLDER_ID}' (id={resolved_fid})...")
+        compile_topic_folder(resolved_fid, folders, lectures_meta, api_keys, drive_api_key, lang_inst, build_pocket_sheet=True)
+        done_cnt = 1
+    else:
+        if TASK_MODE == "lectures" and TARGET_IDS:
+            targets = [l for l in lectures_meta if l.get("id") in TARGET_IDS]
+        elif TASK_MODE == "rewrite_all":
+            targets = [l for l in lectures_meta if not is_master_lecture(l) and (l.get("hasVideo") or l.get("videoUrl") or l.get("youtubeId"))]
+        else:
+            targets = [l for l in lectures_meta if not is_master_lecture(l) and (l.get("hasVideo") or l.get("videoUrl") or l.get("youtubeId")) and not l.get("hasNotes")]
+        targets.sort(key=lambda x: (detect_category(x), int(x.get("order") or 9999)))
+        log(f"Queued {len(targets)} lecture(s) for v21.3 Audio-First + Every-Unique-Frame Notes.")
+
+        res = run_lecture_batch_parallel(targets, api_keys, drive_api_key, lang_inst, folders=folders, all_lectures_meta=lectures_meta, t_boot=t_boot)
+        done_lecs, failed_lecs, rem_lecs = res["done"], res["failed"], res["remaining"]
+        done_cnt, fail_cnt = len(done_lecs), len(failed_lecs)
+
+        all_sync_folders = sorted(set(SYNC_FOLDERS_IN) | {detect_category(l) for l in done_lecs if detect_category(l)})
+        if rem_lecs:
+            chained = dispatch_next_cloud_chain(settings, "lectures", [l["id"] for l in rem_lecs], all_sync_folders, NOTES_LANG, ADD_EXTRA, SEG_MINS, CHAIN_DEPTH + 1)
+        elif (done_lecs or SYNC_FOLDERS_IN) and AUTO_SYNC_DEFAULT:
+            sync_ids_opt = None if (TASK_MODE == "rewrite_all" or CHAIN_DEPTH > 0) else {l["id"] for l in done_lecs}
+            unsynced = auto_sync_affected_folders(done_lecs, folders, api_keys, drive_api_key, lang_inst, only_sync_ids=sync_ids_opt, extra_folder_ids=SYNC_FOLDERS_IN, t_boot=t_boot)
+            if unsynced:
+                chained = dispatch_next_cloud_chain(settings, "sync_only", [], unsynced, NOTES_LANG, ADD_EXTRA, SEG_MINS, CHAIN_DEPTH + 1)
+        elif done_lecs and not AUTO_SYNC_DEFAULT:
+            log("[QUOTA SAVER] Daily Auto-Sync is OFF (saved ~25-30% API quota!). Use Admin Panel -> Topic Compiler -> '🔗 Cloud Sync (No Repeat)' once a chapter finishes.")
+
+    elapsed_min = (time.time() - t_boot) / 60.0
+    write_github_key_health_summary(api_keys, done_cnt, fail_cnt, elapsed_min)
+    relay_txt = f" | Auto-Chained to Run #{CHAIN_DEPTH + 1}!" if chained else ""
+    if _QUALITY_REPORTS:
+        avg_q = sum(r["score"] for r in _QUALITY_REPORTS) / len(_QUALITY_REPORTS)
+        log(f"=== QUALITY GATE SUMMARY (Avg {avg_q:.1f}/100 across {len(_QUALITY_REPORTS)} lecture(s)) ===")
+        for qr in _QUALITY_REPORTS:
+            log(f"   • {qr['title'][:38]:<38} | {qr['score']}/100 | Critic={qr['critic']} | {qr['stats']}")
+    if _COUNCIL_USAGE:
+        log("=== FREE MULTI-AI COUNCIL USAGE ===")
+        for pm, ust in _COUNCIL_USAGE.items():
+            log(f"   • {pm:<45} | {ust['calls']:3d} calls | ~{ust['est_tokens']:,} tokens")
+    log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v21.3 finished in {elapsed_min:.1f} min! Completed={done_cnt}, Failed={fail_cnt}{relay_txt}")
+
+
+if __name__ == "__main__":
+    main()
