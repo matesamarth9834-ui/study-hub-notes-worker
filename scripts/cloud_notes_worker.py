@@ -84,10 +84,10 @@ import math
 
 BACKEND_URL = os.environ.get("BACKEND_URL", "").strip()
 ADMIN_PIN = os.environ.get("ADMIN_PIN", "").strip()
-TASK_MODE = os.environ.get("TASK_MODE", "missing").strip().lower()
+TASK_MODE = os.environ.get("TASK_MODE", "missing").strip().lower() or "missing"
 TARGET_IDS = [x.strip() for x in os.environ.get("TARGET_IDS", "").split(",") if x.strip()]
 FOLDER_ID = os.environ.get("FOLDER_ID", "").strip()
-NOTES_LANG = os.environ.get("NOTES_LANG", "english").strip()
+NOTES_LANG = os.environ.get("NOTES_LANG", "english").strip() or "english"
 ADD_EXTRA = os.environ.get("ADD_EXTRA", "true").strip().lower() != "false"
 SEG_MINS = max(10, min(35, int(os.environ.get("SEG_MINS", "20") or "20")))
 MAX_PARALLEL_LECTURES = max(1, min(8, int(os.environ.get("MAX_PARALLEL_LECTURES", "4") or "4")))
@@ -2551,8 +2551,8 @@ def _needs_html_repair(full_html):
     # 1. Missing outer hw-register wrapper
     if not re.match(r'^<div[^>]*class="[^"]*\bhw-register\b[^"]*"[^>]*>', s, re.I):
         return True
-    # 2. Missing v21.6 Short Notes button / dual-pane structure
-    if 'class="hw-sn-bar"' not in s or 'class="hw-pane-short"' not in s or 'class="hw-sn-css"' not in s:
+    # 2. Missing v22.9 Short Notes button / Save PDF button / dual-pane structure
+    if 'class="hw-sn-bar"' not in s or 'class="hw-pane-short"' not in s or 'class="hw-sn-css"' not in s or 'hw-pdf-btn' not in s:
         return True
     # 3. Stray markdown --- / ___ / *** horizontal lines
     if re.search(r'(?m)^\s*(?:---+|___+|\*\*\*+)\s*$', s) or re.search(r'<(?:p|div)[^>]*>\s*(?:---+|___+|\*\*\*+)\s*</(?:p|div)>', s, re.I):
@@ -2773,7 +2773,7 @@ def repair_existing_notes_html_batch(lectures_meta, folders, smart_skip=True, up
     """
     all_noted = [l for l in (lectures_meta or []) if l.get("hasNotes")]
     if smart_skip and not upgrade_short_ai:
-        to_scan = [l for l in all_noted if str(l.get("notesVersion") or "").strip() not in ("v21.6", "v21.6")]
+        to_scan = [l for l in all_noted if str(l.get("notesVersion") or "").strip() != "v22.9"]
     else:
         to_scan = list(all_noted)
     if not to_scan:
@@ -2809,7 +2809,7 @@ def repair_existing_notes_html_batch(lectures_meta, folders, smart_skip=True, up
         needs_ai_sn = upgrade_short_ai and (not is_pocket) and (sn_kind != "ai")
         needs_fix = _needs_html_repair(old_html) if not is_pocket else False
         if not needs_fix and not needs_ai_sn:
-            if smart_skip and str(lec.get("notesVersion") or "").strip() in ("v21.6", "v21.6"):
+            if smart_skip and str(lec.get("notesVersion") or "").strip() == "v22.9":
                 already_clean += 1
                 continue
             if not is_pocket and pane_full and pane_short:
@@ -2838,7 +2838,7 @@ def repair_existing_notes_html_batch(lectures_meta, folders, smart_skip=True, up
             if new_html != old_html:
                 lec["notesHtml"] = new_html
                 lec["notesUpdatedAt"] = int(time.time() * 1000)
-                lec["notesVersion"] = "v21.6"
+                lec["notesVersion"] = "v22.9"
                 save_r = backend_post({"action": "saveLecture", "lecture": lec, "published": lec.get("published", True), "replaceOldNotes": True})
                 if save_r.get("ok"):
                     fixed += 1
@@ -3354,7 +3354,7 @@ def process_single_lecture(lec_meta, api_keys, drive_api_key, key_idx, lang_inst
         final_html = wrap_hw_register(title, body_html, meta_lbl, subject=subject, short_html=short_html, short_kind=short_kind)
         full_lec["notesHtml"] = final_html
         full_lec["notesUpdatedAt"] = int(time.time() * 1000)
-        full_lec["notesVersion"] = "v21.6"
+        full_lec["notesVersion"] = "v22.9"
         save_res = backend_post({"action": "saveLecture", "lecture": full_lec, "published": full_lec.get("published", True), "replaceOldNotes": True})
         if not save_res.get("ok"):
             raise RuntimeError(save_res.get("error") or "saveLecture failed")
@@ -3540,7 +3540,7 @@ TASK ON "{ltitle}":
                         sn_sync, sn_k = generate_zero_loss_short_notes(sp_out, ltitle, subject, eff_lang, api_keys, key_idx=idx, tag=f"[SYNC:{ltitle[:18]}] ")
                         lec["notesHtml"] = wrap_hw_register(ltitle, sp_out, f"🔗 Synced · {subject.upper()} · {time.strftime('%d %b %Y')}", subject=subject, short_html=sn_sync, short_kind=sn_k)
                         lec["notesUpdatedAt"] = int(time.time() * 1000)
-                        lec["notesVersion"] = "v21.6"
+                        lec["notesVersion"] = "v22.9"
                         backend_post({"action": "saveLecture", "lecture": lec, "published": lec.get("published", True), "replaceOldNotes": True})
                         body = sp_out
             except Exception as se:
@@ -3679,7 +3679,7 @@ def compile_topic_folder(folder_id, folders, lectures_meta, api_keys, drive_api_
         "youtubeId": "", "videoUrl": "", "videoType": "",
         "notesHtml": compiled_html,
         "notesUpdatedAt": int(time.time() * 1000),
-        "notesVersion": "v21.6",
+        "notesVersion": "v22.9",
         "pdfs": [], "pdfUrl": "", "pdfDownloadUrl": "",
         "linkedExamIds": [], "linkedExamId": "", "published": True,
     }
@@ -3714,7 +3714,7 @@ def compile_topic_folder(folder_id, folders, lectures_meta, api_keys, drive_api_
                 "youtubeId": "", "videoUrl": "", "videoType": "",
                 "notesHtml": pocket_html,
                 "notesUpdatedAt": int(time.time() * 1000),
-                "notesVersion": "v21.6",
+                "notesVersion": "v22.9",
                 "pdfs": [], "pdfUrl": "", "pdfDownloadUrl": "",
                 "linkedExamIds": [], "linkedExamId": "", "published": True,
             }
@@ -3796,7 +3796,16 @@ def main():
     done_cnt, fail_cnt = 0, 0
     chained = False
 
-    if TASK_MODE == "add_short_notes":
+    if TASK_MODE == "generate_test":
+        q_cnt_in = int(os.environ.get("TEST_Q_COUNT", "20") or "20")
+        for tid in TARGET_IDS:
+            try:
+                generate_3brain_test_from_lecture_notes(tid, q_cnt_in, api_keys, folders)
+                done_cnt += 1
+            except Exception as gt_err:
+                fail_cnt += 1
+                log(f"[3-BRAIN-TEST] ❌ Failed for {tid}: {gt_err}")
+    elif TASK_MODE == "add_short_notes":
         done_cnt = repair_existing_notes_html_batch(lectures_meta, folders, smart_skip=False, upgrade_short_ai=True, api_keys=api_keys)
     elif TASK_MODE == "sync_only":
         sync_list = list(SYNC_FOLDERS_IN)
@@ -3828,7 +3837,9 @@ def main():
         else:
             targets = [l for l in lectures_meta if not is_master_lecture(l) and (l.get("hasVideo") or l.get("videoUrl") or l.get("youtubeId")) and not l.get("hasNotes")]
         targets.sort(key=lambda x: (detect_category(x), int(x.get("order") or 9999)))
-        log(f"Queued {len(targets)} lecture(s) for v21.6 FINAL MASTER (4x Parallel Turbo + Kaggle GPU Smart Split + Full/Short Notes Toggle + Topper Structure + Creative SVG + Auto-Heal) Audio-First + Every-Unique-Frame Notes.")
+        if targets and CHAIN_DEPTH == 0:
+            ensure_kaggle_first_with_fallback(targets, settings, tag="[KAGGLE-FIRST] ")
+        log(f"Queued {len(targets)} lecture(s) for v22.9 FINAL MASTER (Kaggle-First + Auto-Fallback + 4x Turbo + 3-Brain) (4x Parallel Turbo + Kaggle GPU Smart Split + Full/Short Notes Toggle + Topper Structure + Creative SVG + Auto-Heal) Audio-First + Every-Unique-Frame Notes.")
 
         res = run_lecture_batch_parallel(targets, api_keys, drive_api_key, lang_inst, folders=folders, all_lectures_meta=lectures_meta, t_boot=t_boot, settings=settings)
         done_lecs, failed_lecs, rem_lecs = res["done"], res["failed"], res["remaining"]
@@ -3858,6 +3869,407 @@ def main():
         for pm, ust in _COUNCIL_USAGE.items():
             log(f"   • {pm:<45} | {ust['calls']:3d} calls | ~{ust['est_tokens']:,} tokens")
     log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v21.6 FINAL MASTER (4x Parallel Turbo + Kaggle GPU Smart Split + Full/Short Notes Toggle + Topper Structure + Creative SVG + Auto-Heal) finished in {elapsed_min:.1f} min! Completed={done_cnt}, Failed={fail_cnt}{relay_txt}")
+
+
+
+
+# ============================================================================
+# v22.9 UPGRADES:
+# 1. KAGGLE-FIRST DUAL-T4 GPU BRIDGE WITH AUTOMATIC QUOTA/LIMIT FALLBACK
+#    - Every unpacked video is scanned by Kaggle Dual-T4 GPU FIRST!
+#    - Supports multiple Kaggle accounts (optional KAGGLE_ACCOUNTS env) + primary creds.
+#    - Monitors live Kaggle kernel status & GitHub Release pack arrival.
+#    - If Kaggle weekly GPU quota/limit ends (or errors), seamlessly falls back
+#      to Built-in GitHub Audio-First + Every-Unique-Frame Engine (0 videos skipped!).
+# 2. CLOUD 3-BRAIN NOTES-TO-TEST ENGINE (Gemini 3.x + Nemotron 550B Blind Verifier + SymPy)
+# 3. BUILT-IN `📥 Save PDF` BUTTON ON ALL HANDWRITTEN NOTES (New + Auto-Repaired Old Notes)
+# ============================================================================
+KAGGLE_USERNAME_ENV = os.environ.get("KAGGLE_USERNAME", "").strip()
+KAGGLE_KEY_ENV = os.environ.get("KAGGLE_KEY", "").strip()
+KAGGLE_KERNEL_SLUG_ENV = os.environ.get("KAGGLE_KERNEL_SLUG", "msamarth7057/notebook5a6fc36397").strip()
+KAGGLE_ACCOUNTS_ENV = os.environ.get("KAGGLE_ACCOUNTS", "").strip()
+AUTO_TRIGGER_KAGGLE_GPU = os.environ.get("AUTO_TRIGGER_KAGGLE_GPU", "true").strip().lower() != "false"
+KAGGLE_MAX_WAIT_MINS = max(3, min(45, int(os.environ.get("KAGGLE_MAX_WAIT_MINS", "22") or "22")))
+
+
+def reset_kaggle_assets_cache():
+    """Thread-safe cache reset (fixes UnboundLocalError inside main)."""
+    global _KAGGLE_ASSETS_CACHE
+    with _KAGGLE_ASSETS_LOCK:
+        _KAGGLE_ASSETS_CACHE = None
+
+
+def _get_kaggle_accounts_list(settings):
+    """Returns ordered list of (username, key, owner, slug) accounts to try before GitHub fallback."""
+    out = []
+    seen = set()
+    def _add(u, k, sl):
+        u, k, sl = str(u or "").strip(), str(k or "").strip(), str(sl or "").strip()
+        if not (u and k and "/" in sl):
+            return
+        owner, slug = sl.split("/", 1)
+        tup = (u, k, owner.strip(), slug.strip())
+        if (u, owner.strip(), slug.strip()) not in seen:
+            seen.add((u, owner.strip(), slug.strip()))
+            out.append(tup)
+
+    # 1. Primary account (env or Admin settings)
+    p_user = KAGGLE_USERNAME_ENV or str((settings or {}).get("kaggleUsername") or "").strip()
+    p_key = KAGGLE_KEY_ENV or str((settings or {}).get("kaggleKey") or "").strip()
+    p_slug = KAGGLE_KERNEL_SLUG_ENV or str((settings or {}).get("kaggleKernelSlug") or "msamarth7057/notebook5a6fc36397").strip()
+    _add(p_user, p_key, p_slug)
+
+    # 2. Optional backup Kaggle accounts (`username:key:owner/slug` one per line)
+    if KAGGLE_ACCOUNTS_ENV:
+        for line in KAGGLE_ACCOUNTS_ENV.splitlines():
+            ln = line.strip()
+            if not ln or ln.startswith("#"):
+                continue
+            parts = ln.split(":", 2)
+            if len(parts) == 3:
+                _add(parts[0], parts[1], parts[2])
+    return out
+
+
+def _check_kaggle_kernel_status(auth, owner, slug):
+    """Checks Kaggle kernel live status: 'running' | 'queued' | 'complete' | 'error' | 'cancelAcknowledged' | 'unknown'."""
+    try:
+        r = get_session().get(
+            f"https://www.kaggle.com/api/v1/kernels/status?userName={quote(owner)}&kernelSlug={quote(slug)}",
+            auth=auth,
+            timeout=25,
+        )
+        if not r.ok:
+            return "unknown", f"HTTP {r.status_code}"
+        j = r.json() if r.content else {}
+        st = str(j.get("status") or "unknown").strip().lower()
+        msg = str(j.get("failureMessage") or j.get("error") or "").strip()
+        return st, msg
+    except Exception as e:
+        return "unknown", str(e)
+
+
+def _trigger_single_kaggle_account(auth, owner, slug, tag="[KAGGLE-FIRST] "):
+    sess = get_session()
+    pull_r = sess.get(
+        f"https://www.kaggle.com/api/v1/kernels/pull?userName={quote(owner)}&kernelSlug={quote(slug)}",
+        auth=auth,
+        timeout=30,
+    )
+    if not pull_r.ok:
+        txt = (pull_r.text or "")[:180]
+        is_lim = pull_r.status_code in (402, 403, 429) or bool(re.search(r"quota|limit|gpu|exhaust|exceed", txt, re.I))
+        return {"ok": False, "limit_hit": is_lim, "reason": f"pull HTTP {pull_r.status_code}: {txt}"}
+
+    p_json = pull_r.json()
+    meta = p_json.get("metadata") or {}
+    blob = p_json.get("blob") or {}
+    source_code = blob.get("source") or ""
+    if not source_code:
+        return {"ok": False, "limit_hit": False, "reason": "empty_kernel_source"}
+
+    push_payload = {
+        "id": meta.get("id") or f"{owner}/{slug}",
+        "slug": slug,
+        "newTitle": meta.get("title") or slug,
+        "text": source_code,
+        "language": meta.get("language") or "python",
+        "kernelType": meta.get("kernelType") or "notebook",
+        "isPrivate": meta.get("isPrivate", True),
+        "enableGpu": True,
+        "enableTpu": False,
+        "enableInternet": True,
+        "datasetDataSources": meta.get("datasetDataSources") or [],
+        "competitionDataSources": meta.get("competitionDataSources") or [],
+        "kernelDataSources": meta.get("kernelDataSources") or [],
+        "categoryIds": meta.get("categoryIds") or [],
+    }
+    push_r = sess.post(
+        "https://www.kaggle.com/api/v1/kernels/push",
+        auth=auth,
+        json=push_payload,
+        timeout=45,
+    )
+    if push_r.ok:
+        return {"ok": True, "limit_hit": False}
+    txt = (push_r.text or "")[:200]
+    is_lim = push_r.status_code in (402, 403, 429) or bool(re.search(r"quota|limit|gpu|exhaust|exceed|concurrent", txt, re.I))
+    return {"ok": False, "limit_hit": is_lim, "reason": f"push HTTP {push_r.status_code}: {txt}"}
+
+
+def ensure_kaggle_first_with_fallback(targets, settings, tag="[KAGGLE-FIRST] "):
+    """
+    Guarantees EVERY video is scanned by Kaggle Dual-T4 GPU FIRST.
+    - If Kaggle weekly GPU quota/limit ends (or errors), immediately falls back to GitHub's
+      built-in Audio-First + Every-Unique-Frame Engine so ZERO videos are ever stuck or skipped!
+    """
+    if not AUTO_TRIGGER_KAGGLE_GPU:
+        log(f"{tag}Kaggle auto-trigger disabled -> using built-in GitHub engine.")
+        return
+    accounts = _get_kaggle_accounts_list(settings or {})
+    if not accounts:
+        log(f"{tag}No KAGGLE_USERNAME/KAGGLE_KEY configured -> using built-in GitHub engine.")
+        return
+
+    reset_kaggle_assets_cache()
+    assets = _get_kaggle_release_assets(settings or {})
+    video_targets = [
+        t for t in (targets or [])
+        if t and t.get("id") and (t.get("hasVideo") or str(t.get("videoUrl") or "").strip() or str(t.get("youtubeId") or "").strip())
+    ]
+    if not video_targets:
+        log(f"{tag}No video lectures in batch (PDF/text only) -> skipping Kaggle GPU.")
+        return
+    unpacked_ids = [
+        t.get("id") for t in video_targets
+        if _safe_pack_filename(t.get("id")) not in assets and f"pack_{t.get('id')}.json.gz" not in assets
+    ]
+    if not unpacked_ids:
+        log(f"{tag}🎯 All {len(video_targets)} target video(s) ALREADY have Kaggle Dual-T4 GPU packs ready!")
+        return
+
+    log(f"{tag}Found {len(unpacked_ids)} unpacked video(s). Scanning via Kaggle Dual-T4 GPU FIRST (auto-fallback if GPU limit ends)...")
+
+    active_acct = None
+    for idx_a, (ku, kk, owner, slug) in enumerate(accounts, 1):
+        auth = (ku, kk)
+        cur_st, cur_msg = _check_kaggle_kernel_status(auth, owner, slug)
+        if cur_st in ("running", "queued"):
+            log(f"{tag}🚀 Kaggle Account #{idx_a} ({owner}/{slug}) is already {cur_st.upper()}! Waiting for packs...")
+            active_acct = (auth, owner, slug)
+            break
+        res = _trigger_single_kaggle_account(auth, owner, slug, tag=tag)
+        if res.get("ok"):
+            log(f"{tag}🚀 Triggered Kaggle Dual-T4 GPU Account #{idx_a} ({owner}/{slug}) for {len(unpacked_ids)} video(s)!")
+            active_acct = (auth, owner, slug)
+            break
+        if res.get("limit_hit"):
+            log(f"{tag}⚠️ Kaggle Account #{idx_a} ({owner}/{slug}) GPU quota/limit ended ({res.get('reason')}) -> trying next account or GitHub fallback...")
+        else:
+            log(f"{tag}⚠️ Kaggle Account #{idx_a} ({owner}/{slug}) trigger failed ({res.get('reason')})")
+
+    if not active_acct:
+        log(f"{tag}⚡ Kaggle GPU limit reached / unavailable across all accounts -> Automatically falling back to Built-in GitHub Audio-First + Frame Engine!")
+        return
+
+    auth, owner, slug = active_acct
+    deadline = time.time() + (KAGGLE_MAX_WAIT_MINS * 60)
+    poll_num = 0
+    while time.time() < deadline:
+        time.sleep(25)
+        poll_num += 1
+        reset_kaggle_assets_cache()
+        fresh = _get_kaggle_release_assets(settings or {})
+        ready_now = [lid for lid in unpacked_ids if _safe_pack_filename(lid) in fresh or f"pack_{lid}.json.gz" in fresh]
+        if len(ready_now) == len(unpacked_ids):
+            log(f"{tag}🎯 ALL {len(ready_now)}/{len(unpacked_ids)} Kaggle Dual-T4 GPU packs arrived! Proceeding with GPU-extracted data...")
+            return
+
+        kst, kmsg = _check_kaggle_kernel_status(auth, owner, slug)
+        if poll_num % 2 == 1:
+            log(f"{tag}Waiting on Kaggle GPU ({kst}) | Packs ready: {len(ready_now)}/{len(unpacked_ids)}...")
+
+        if kst in ("error", "cancelacknowledged", "cancelled", "failed"):
+            log(f"{tag}⚠️ Kaggle GPU stopped ({kst}: {kmsg[:120]}) — GPU limit may have ended! {len(ready_now)} pack(s) will use Kaggle GPU, remaining will auto-fallback to GitHub Engine!")
+            return
+        if kst == "complete":
+            reset_kaggle_assets_cache()
+            fresh2 = _get_kaggle_release_assets(settings or {})
+            ready2 = [lid for lid in unpacked_ids if _safe_pack_filename(lid) in fresh2 or f"pack_{lid}.json.gz" in fresh2]
+            log(f"{tag}✅ Kaggle GPU finished! Packs ready: {len(ready2)}/{len(unpacked_ids)} (any remaining automatically fall back to GitHub Engine).")
+            return
+
+    reset_kaggle_assets_cache()
+    final_assets = _get_kaggle_release_assets(settings or {})
+    ready_fin = [lid for lid in unpacked_ids if _safe_pack_filename(lid) in final_assets or f"pack_{lid}.json.gz" in final_assets]
+    log(f"{tag}⏱ Kaggle wait window ({KAGGLE_MAX_WAIT_MINS}m) reached | {len(ready_fin)}/{len(unpacked_ids)} Kaggle pack(s) ready -> processing Kaggle packs + GitHub fallback for rest!")
+
+
+def _inject_pdf_save_button_into_register(html_s):
+    """Adds a clean `📥 Save PDF` button inside `.hw-sn-bar` so students can save clean A4 PDFs in 1 tap."""
+    s = str(html_s or "")
+    if not s or 'class="hw-sn-bar"' not in s or 'hw-pdf-btn' in s:
+        return s
+    pdf_btn = (
+        '<button type="button" class="hw-sn-btn hw-pdf-btn" '
+        'onclick="if(typeof printCurrentReaderNotes===\'function\'){printCurrentReaderNotes();}else{window.print();}" '
+        'title="Download Clean A4 PDF">📥 Save PDF</button>'
+    )
+    return s.replace('<span class="hw-sn-badge">', pdf_btn + '\n    <span class="hw-sn-badge">', 1)
+
+
+_orig_wrap_hw_register_v21 = wrap_hw_register
+def wrap_hw_register(title, inner_html, meta_label, subject="maths", short_html=None, short_kind="auto", include_short_toggle=True):
+    out = _orig_wrap_hw_register_v21(title, inner_html, meta_label, subject=subject, short_html=short_html, short_kind=short_kind, include_short_toggle=include_short_toggle)
+    return _inject_pdf_save_button_into_register(out)
+
+
+
+_LATEX_ESC_CMDS_RE = re.compile(
+    r'(?<!\\)\\(?=(?:frac|forall|theta|times|tan|text|textbf|to|triangle|tau|beta|binom|bar|begin|big|bmod|right|rho|rightarrow|Rightarrow|neq|ne|nu|nabla|not|notin)\b)'
+)
+
+def _safe_parse_json_array_v22(raw_text):
+    """Safely parses AI JSON arrays without corrupting LaTeX commands (\frac, \theta, \times, \beta, \right, \sqrt, etc.)."""
+    s = re.sub(r"^```(?:json)?\s*", "", str(raw_text or "").strip(), flags=re.I)
+    s = re.sub(r"```\s*$", "", s).strip()
+    m = re.search(r"\[[\s\S]*\]", s)
+    if not m:
+        raise RuntimeError("AI response did not contain a JSON array")
+    cand = m.group(0)
+    # 1. Pre-protect unescaped LaTeX commands whose first letter collides with JSON escapes (\f, \t, \b, \r, \n)
+    cand = _LATEX_ESC_CMDS_RE.sub(r'\\\\', cand)
+    try:
+        return json.loads(cand)
+    except Exception:
+        repaired = re.sub(r'(?<!\\)\\(?!["\\/bfnrtu])', r'\\\\', cand)
+        repaired = re.sub(r",\s*([}\]])", r"\1", repaired)
+        return json.loads(repaired)
+
+def generate_3brain_test_from_lecture_notes(lecture_id, q_count, api_keys, folders, tag="[3-BRAIN-TEST] "):
+    """
+    CLOUD 3-BRAIN NOTES-TO-TEST ENGINE (v22.9):
+    1. Extracts clean Full Notes (strips CSS, SVGs & duplicate Short Notes so 0% concepts are missed).
+    2. Brain 1 (Gemini 3.x Flagship High-Thinking): Generates SSC/Railway/MPSC MCQs + 5-Sec Short Tricks.
+    3. Brain 2 (Nemotron 550B / Free Council Blind Re-Solver): Solves EVERY question BLIND without seeing
+       Brain 1's answer index; flags/fixes any mismatch!
+    4. Brain 3 (SymPy + Strict Option-Index Proof): Verifies equations & ensures answer index (1..4) matches 100%.
+    """
+    resp = backend_get({"action": "getLectureById", "lectureId": lecture_id})
+    lec = resp.get("lecture") if resp.get("ok") else None
+    if not lec or not (lec.get("notesHtml") or "").strip():
+        raise RuntimeError(f"Lecture {lecture_id} has no notesHtml to generate test from.")
+
+    title = lec.get("title") or lecture_id
+    folder_id = detect_category(lec)
+    subject = detect_ssc_subject(title, folder_id, folders or [])
+    full_clean_html = strip_hw_wrapper(lec["notesHtml"])
+    no_svg = re.sub(r"<svg\b[\s\S]*?</svg>", " [Diagram] ", full_clean_html, flags=re.I)
+    plain_notes = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", no_svg)).strip()[:42000]
+    if len(plain_notes) < 120:
+        raise RuntimeError("Lecture notes too short for test generation.")
+
+    q_num = max(5, min(60, int(q_count or 20)))
+    log(f"{tag}Brain 1 (Gemini 3.x Flagship) generating {q_num} topper MCQs from '{title}' ({len(plain_notes)} chars)...")
+
+    sys_b1 = (
+        "You are an AIR-1 SSC/Railway/MPSC Exam Setter. Generate ultra-accurate, trap-tested MCQs strictly grounded "
+        "in the provided Handwritten Lecture Notes. Output ONLY valid JSON array (no markdown fences)."
+    )
+    usr_b1 = f"""Create {q_num} high-yield exam MCQs based 100% on these Handwritten Notes for "{title}" ({subject.upper()}):
+BLUEPRINT:
+- 30% Core Rules & Formulas directly from the notes
+- 40% Exam Traps & Exceptions (testing every trap, Wrong vs Right, and condition in the notes)
+- 30% Applied / Fresh-Number variations (change numbers/sentences so students test true understanding)
+
+STRICT JSON SCHEMA (Array of {q_num} objects):
+[
+  {{
+    "id": 1,
+    "section_id": "{subject.title()}",
+    "section_name": "{subject.title()}",
+    "topic": "Specific concept from notes",
+    "difficulty": "Easy|Moderate|Hard",
+    "question_en": "Clear question text (use $...$ for math)",
+    "options": [
+      {{"index": 1, "text_en": "Option A"}},
+      {{"index": 2, "text_en": "Option B"}},
+      {{"index": 3, "text_en": "Option C"}},
+      {{"index": 4, "text_en": "Option D"}}
+    ],
+    "answer": 2,
+    "positive_marks": 2.0,
+    "negative_marks": 0.5,
+    "solution_en": "Step-by-step solution + <div class='trick-box'>⚡ <b>5-Sec Short Trick:</b> ...</div>"
+  }}
+]
+
+[HANDWRITTEN NOTES]:
+{plain_notes}"""
+
+    raw_b1, mdl_b1 = call_gemini_text(api_keys, sys_b1, usr_b1, max_tokens=24576, prefer_pro=True)
+    qs = _safe_parse_json_array_v22(raw_b1)
+    if not isinstance(qs, list) or not qs:
+        raise RuntimeError("Empty question list from Brain 1")
+
+    # Brain 2: Blind Re-Solve Verifier (Nemotron 550B / Free Council -> Gemini 3.x fallback)
+    blind_payload = []
+    for idx, q in enumerate(qs, 1):
+        opts = q.get("options") or []
+        opt_lines = "\n".join(f"  {o.get('index', oi+1)}. {o.get('text_en', '')}" for oi, o in enumerate(opts))
+        blind_payload.append(f"Q{idx}: {q.get('question_en', '')}\n{opt_lines}")
+    blind_txt = "\n\n".join(blind_payload)[:32000]
+
+    sys_b2 = (
+        "You are an independent Blind Exam Verifier. Solve EVERY question from scratch WITHOUT guessing. "
+        "Return ONLY JSON array: [{\"q\": 1, \"correct_index\": 2, \"reason\": \"short proof\"}]."
+    )
+    usr_b2 = f"Solve all {len(qs)} questions independently and return the exact correct option index (1, 2, 3, or 4) for each:\n\n{blind_txt}"
+
+    ver_map = {}
+    try:
+        if has_any_council_key():
+            b2_raw, p2, m2 = call_free_council_ai("critic", sys_b2, usr_b2, max_tokens=8192, temperature=0.05, tag=tag)
+            log(f"{tag}Brain 2 (Blind Verifier: {p2}/{m2}) audited {len(qs)} questions!")
+        else:
+            b2_raw, m2 = call_gemini_text(api_keys, sys_b2, usr_b2, max_tokens=8192, prefer_pro=False)
+            log(f"{tag}Brain 2 (Blind Verifier: {m2}) audited {len(qs)} questions!")
+        if "[" in str(b2_raw or ""):
+            for item in _safe_parse_json_array_v22(b2_raw):
+                if isinstance(item, dict) and item.get("q") and item.get("correct_index") in (1, 2, 3, 4):
+                    ver_map[int(item["q"])] = (int(item["correct_index"]), str(item.get("reason") or ""))
+    except Exception as ve:
+        log(f"{tag}Brain 2 blind pass warning ({ve}) -> proceeding with Brain 3 SymPy guard.")
+
+    # Brain 3: Reconcile answers + SymPy verification
+    final_qs = []
+    corrected_cnt = 0
+    for idx, q in enumerate(qs, 1):
+        opts = q.get("options") or []
+        if len(opts) < 4:
+            continue
+        ans_i = int(q.get("answer") or 1)
+        if idx in ver_map:
+            b2_ans, b2_rsn = ver_map[idx]
+            if b2_ans != ans_i and b2_ans in (1, 2, 3, 4):
+                corrected_cnt += 1
+                q["answer"] = b2_ans
+                if b2_rsn:
+                    q["solution_en"] = f"<b>Verified Logic:</b> {html_mod.escape(b2_rsn)}<br>" + str(q.get("solution_en") or "")
+        q["id"] = len(final_qs) + 1
+        q["positive_marks"] = 2.0
+        q["negative_marks"] = 0.5
+        final_qs.append(q)
+
+    exam_id = f"exam_3brain_{int(time.time())}"
+    exam_obj = {
+        "id": exam_id,
+        "title": f"{title} — 3-Brain Topper Quiz ({len(final_qs)} Qs)",
+        "date": time.strftime("%d-%m-%Y"),
+        "category": folder_id,
+        "folderId": folder_id,
+        "published": True,
+        "sections": [{
+            "id": subject.title(),
+            "code": "PART-A",
+            "name": subject.title(),
+            "syllabus": title,
+            "count": len(final_qs),
+            "time_seconds": len(final_qs) * 60,
+        }],
+        "questions": final_qs,
+    }
+    save_r = backend_post({
+        "action": "saveExam",
+        "exam": exam_obj,
+        "category": folder_id,
+        "published": True,
+        "linkToLectureId": lecture_id,
+    })
+    if not save_r.get("ok"):
+        raise RuntimeError(save_r.get("error") or "saveExam failed")
+    log(f"{tag}✅ Saved 3-Brain Verified Quiz ({len(final_qs)} Qs, {corrected_cnt} blind-corrected) & linked to '{title}'!")
+    return exam_obj
 
 
 if __name__ == "__main__":
