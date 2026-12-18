@@ -916,37 +916,62 @@ def preflight_check_council_providers():
 
 # --- SYSTEM A: LINE-SAFE PYTHON SYMPY SYMBOLIC MATH VERIFIER (0% ARITHMETIC ERROR!) ---
 def verify_math_equations_sympy(html_text):
+    """v23.0 SymPy Math Verifier — Zero false positives on powers (<sup>, ², ^), fractions & roots!"""
     if not (ENABLE_SYMPY_VERIFIER and HAS_SYMPY):
         return []
     raw_no_svg = re.sub(r'<svg\b[\s\S]*?</svg>', ' ', str(html_text or ''), flags=re.I)
-    txt = re.sub(r'<span class="hf"><span>([^<]+)</span><span>([^<]+)</span></span>', r'(\1)/(\2)', raw_no_svg)
-    # Preserve line boundaries across block elements so equations on separate steps NEVER bleed together!
+    txt = re.sub(
+        r'<span\s+class="(?:hf|m-frac)"[^>]*>\s*<span[^>]*>([^<]+)</span>\s*<span[^>]*>([^<]+)</span>\s*</span>',
+        r'((\1)/(\2))', raw_no_svg, flags=re.I
+    )
+    txt = re.sub(r'<sup[^>]*>\s*([^<]{1,14})\s*</sup>', r'**(\1)', txt, flags=re.I)
     txt = re.sub(r'</?(?:div|p|br|li|tr|td|th|h[1-6]|section)[^>]*>', '\n', txt, flags=re.I)
     txt = re.sub(r"<[^>]+>", " ", txt)
-    txt = txt.replace("×", "*").replace("÷", "/").replace("−", "-").replace("–", "-")
+    _sup_trans = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
+    txt = re.sub(r'([0-9\)])[ \t]*([⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺]+)', lambda m: f"{m.group(1)}**({m.group(2).translate(_sup_trans)})", txt)
+    txt = txt.replace("×", "*").replace("÷", "/").replace("−", "-").replace("–", "-").replace("^", "**")
+    txt = re.sub(r'∛[ \t]*\(([^()]+)\)', r'((\1)**(1/3))', txt)
+    txt = re.sub(r'∛[ \t]*(\d+(?:\.\d+)?)', r'((\1)**(1/3))', txt)
+    txt = re.sub(r'√[ \t]*\(([^()]+)\)', r'sqrt(\1)', txt)
+    txt = re.sub(r'√[ \t]*(\d+(?:\.\d+)?)', r'sqrt(\1)', txt)
+    txt = re.sub(r'(\d)[ \t]*(sqrt\()', r'\1*\2', txt)
+    txt = re.sub(r'(\))[ \t]*(\()', r'\1*\2', txt)
+    txt = re.sub(r'(\d)[ \t]*(\()', r'\1*\2', txt)
     suspects = []
-    eq_pat = re.compile(r'([0-9\(][0-9 \+\-\*\/\(\)\.\%]{1,42})\s*=\s*([0-9\(][0-9 \+\-\*\/\(\)\.\%]{0,24})')
+    eq_pat = re.compile(
+        r'(?<![A-Za-z_])((?:sqrt\()?[ \t]*[0-9\(][0-9 \+\-\*\/\(\)\.\%sqrt]{1,58})[ \t]*=[ \t]*((?:sqrt\()?[ \t]*[0-9\(][0-9 \+\-\*\/\(\)\.\%sqrt]{0,32})(?![A-Za-z_\*])'
+    )
     for line in txt.splitlines():
         line = line.strip()
         if "=" not in line:
             continue
-        for m in eq_pat.finditer(line):
-            lhs_raw, rhs_raw = m.group(1).strip(), m.group(2).strip()
-            if not any(op in lhs_raw for op in ("+", "-", "*", "/", "%")):
+        for seg in re.split(r'[;,]|⇒|→|=>|∴', line):
+            seg = seg.strip()
+            if "=" not in seg:
                 continue
-            try:
-                def _norm(expr):
-                    e = re.sub(r'(\d+(?:\.\d+)?)\s*%', r'(\1/100)', expr)
-                    return re.sub(r'\s+', '', e)
-                lv = sp.N(sp.sympify(_norm(lhs_raw)))
-                rv = sp.N(sp.sympify(_norm(rhs_raw)))
-                if lv.is_real and rv.is_real:
-                    diff = abs(float(lv) - float(rv))
-                    tol = max(0.06, abs(float(rv)) * 0.015)
-                    if diff > tol:
-                        suspects.append(f"SymPy math mismatch: '{lhs_raw} = {rhs_raw}' (exact LHS={float(lv):.4g} vs written RHS={float(rv):.4g})")
-            except Exception:
-                continue
+            for m in eq_pat.finditer(seg):
+                lhs_raw, rhs_raw = m.group(1).strip(), m.group(2).strip()
+                if not any(op in lhs_raw for op in ("+", "-", "*", "/", "%", "sqrt")):
+                    continue
+                if lhs_raw.count("(") != lhs_raw.count(")") or rhs_raw.count("(") != rhs_raw.count(")"):
+                    continue
+                if re.search(r'[\+\-\*\/]$', lhs_raw) or re.search(r'[\+\-\*\/]$', rhs_raw):
+                    continue
+                try:
+                    def _norm(expr):
+                        e = re.sub(r'(\d+(?:\.\d+)?)[ \t]*%', r'(\1/100)', expr)
+                        e = re.sub(r'\s+', '', e)
+                        e = re.sub(r'(?<=\d),(?=\d{3}\b)', '', e)
+                        return e
+                    lv = sp.N(sp.sympify(_norm(lhs_raw)))
+                    rv = sp.N(sp.sympify(_norm(rhs_raw)))
+                    if lv.is_real and rv.is_real:
+                        diff = abs(float(lv) - float(rv))
+                        tol = max(0.06, abs(float(rv)) * 0.015)
+                        if diff > tol:
+                            suspects.append(f"SymPy math mismatch: '{lhs_raw} = {rhs_raw}' (exact LHS={float(lv):.4g} vs written RHS={float(rv):.4g})")
+                except Exception:
+                    continue
     return suspects[:10]
 
 
@@ -3868,7 +3893,7 @@ def main():
         log("=== FREE MULTI-AI COUNCIL USAGE ===")
         for pm, ust in _COUNCIL_USAGE.items():
             log(f"   • {pm:<45} | {ust['calls']:3d} calls | ~{ust['est_tokens']:,} tokens")
-    log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v21.6 FINAL MASTER (4x Parallel Turbo + Kaggle GPU Smart Split + Full/Short Notes Toggle + Topper Structure + Creative SVG + Auto-Heal) finished in {elapsed_min:.1f} min! Completed={done_cnt}, Failed={fail_cnt}{relay_txt}")
+    log(f"ULTIMATE FREE MULTI-AI COUNCIL WORKER v23.0 FINAL MASTER (4x Parallel Turbo + Kaggle GPU Smart Split + Full/Short Notes Toggle + Topper Structure + Creative SVG + Auto-Heal) finished in {elapsed_min:.1f} min! Completed={done_cnt}, Failed={fail_cnt}{relay_txt}")
 
 
 

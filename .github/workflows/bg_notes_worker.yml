@@ -89,13 +89,13 @@ jobs:
         if: ${{ github.event_name == 'push' || github.event.inputs.mode == 'repair_html' || github.event.inputs.mode == 'generate_test' }}
         run: pip install --quiet requests sympy
 
-      - name: Install v22.9 Kaggle-First + 4x Turbo Libraries
+      - name: Install v23.0 Kaggle-First + 4x Turbo Libraries
         if: ${{ github.event_name != 'push' && github.event.inputs.mode != 'repair_html' && github.event.inputs.mode != 'generate_test' }}
         run: |
           pip install --quiet requests pypdf opencv-python-headless Pillow numpy yt-dlp sympy nltk
           python3 -c "import nltk; nltk.download('wordnet', quiet=True); nltk.download('omw-1.4', quiet=True)"
 
-      - name: Run v22.9 Kaggle-First (Auto-Fallback) + 4x Turbo + 3-Brain Council
+      - name: Run v23.0 Kaggle-First (Auto-Fallback) + 4x Turbo + 3-Brain Council
         env:
           BACKEND_URL: ${{ secrets.BACKEND_URL }}
           ADMIN_PIN: ${{ secrets.ADMIN_PIN }}
