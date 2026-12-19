@@ -97,6 +97,8 @@ AUTO_DELETE_KAGGLE_PACK = os.environ.get("AUTO_DELETE_KAGGLE_PACK", "true").stri
 AUTO_SYNC_DEFAULT = os.environ.get("AUTO_SYNC_DEFAULT", "false").strip().lower() == "true"
 SYNC_FOLDERS_IN = [x.strip() for x in os.environ.get("SYNC_FOLDERS", "").split(",") if x.strip()]
 CHAIN_DEPTH = max(0, int(os.environ.get("CHAIN_DEPTH", "0") or "0"))
+FORCE_REWRITE = os.environ.get("FORCE_REWRITE", "false").strip().lower() == "true"
+CURRENT_RUN_ID = (os.environ.get("GITHUB_RUN_ID") or "").strip() or f"worker_{int(time.time())}"
 MAX_CHAIN_DEPTH = max(1, min(10, int(os.environ.get("MAX_CHAIN_DEPTH", "6") or "6")))
 MAX_RUN_MINUTES = max(60, min(315, int(os.environ.get("MAX_RUN_MINUTES", "280") or "280")))
 ALLOW_PAID_MODELS = os.environ.get("ALLOW_PAID_MODELS", "false").strip().lower() == "true"
@@ -209,22 +211,83 @@ def backend_post(payload):
     body["pin"] = ADMIN_PIN
     with _BACKEND_SAVE_LOCK:
         last_err = None
-        for attempt in range(3):
+        last_resp = None
+        for attempt in range(8):
             try:
                 r = get_session().post(
                     BACKEND_URL,
                     data=json.dumps(body).encode("utf-8"),
                     headers={"Content-Type": "text/plain;charset=utf-8"},
-                    timeout=90,
+                    timeout=95,
                     allow_redirects=True,
                 )
+                if r.status_code in (429, 500, 502, 503, 504):
+                    wait_s = min(20, 4 + attempt * 3)
+                    log(f"[BACKEND-RETRY] HTTP {r.status_code} on {body.get('action')} (attempt {attempt + 1}/8) -> retrying in {wait_s}s...")
+                    time.sleep(wait_s)
+                    continue
                 r.raise_for_status()
-                return r.json()
+                j = r.json()
+                last_resp = j
+                err_txt = str((j or {}).get("error") or "").lower()
+                is_busy = bool((j or {}).get("busy")) or ("server busy" in err_txt) or ("retrying" in err_txt)
+                if is_busy and attempt < 7:
+                    wait_s = min(20, 4 + attempt * 3)
+                    log(f"[BACKEND-BUSY] Server busy on {body.get('action')} (attempt {attempt + 1}/8) -> waiting {wait_s}s to save cleanly...")
+                    time.sleep(wait_s)
+                    continue
+                return j
             except Exception as e:
                 last_err = e
-                if attempt < 2:
-                    time.sleep(2 * (attempt + 1))
+                if attempt < 7:
+                    wait_s = min(20, 3 + attempt * 3)
+                    log(f"[BACKEND-RETRY] {body.get('action')} network hiccup ({e}) -> retrying in {wait_s}s...")
+                    time.sleep(wait_s)
+        if last_resp is not None:
+            return last_resp
         raise last_err
+
+
+def acquire_lecture_notes_lock(lid, title, force_rewrite=False, tag=""):
+    """Atomically locks a lecture on the Backend so two concurrent/queued runs NEVER duplicate notes!"""
+    try:
+        r = backend_post({
+            "action": "acquireNotesLock",
+            "lectureId": lid,
+            "runId": CURRENT_RUN_ID,
+            "title": title,
+            "forceRewrite": bool(force_rewrite),
+        })
+        if isinstance(r, dict) and r.get("ok"):
+            if not r.get("acquired"):
+                return False, str(r.get("reason") or "locked"), r
+            return True, "acquired", r
+    except Exception as e:
+        log(f"{tag}[LOCK-WARN] acquireNotesLock non-fatal fallback ({e})")
+    return True, "fallback", {}
+
+
+def heartbeat_lecture_notes_lock(lid, status_txt="processing"):
+    try:
+        backend_post({
+            "action": "heartbeatNotesLock",
+            "lectureId": lid,
+            "runId": CURRENT_RUN_ID,
+            "status": status_txt,
+        })
+    except Exception:
+        pass
+
+
+def release_lecture_notes_lock(lid):
+    try:
+        backend_post({
+            "action": "releaseNotesLock",
+            "lectureId": lid,
+            "runId": CURRENT_RUN_ID,
+        })
+    except Exception:
+        pass
 
 
 def get_lang_instruction(lang_code, subject="maths"):
@@ -3093,21 +3156,35 @@ def process_single_lecture(lec_meta, api_keys, drive_api_key, key_idx, lang_inst
     subject = detect_ssc_subject(title, folder_id, folders or [])
     lang_inst = get_lang_instruction(NOTES_LANG, subject)
     tag = f"[{title[:28]} · {subject.upper()}] "
+    allow_overwrite = (TASK_MODE == "rewrite_all") or FORCE_REWRITE
 
-    full_resp = backend_get({"action": "getLectureById", "lectureId": lid})
-    full_lec = full_resp.get("lecture") if full_resp.get("ok") else lec_meta
-
-    yt_id = extract_youtube_id(full_lec.get("youtubeId") or full_lec.get("videoUrl") or "")
-    drive_id = extract_drive_id(full_lec.get("videoUrl") or "")
-
-    topic_ledger = build_topic_memory_ledger(folder_id, lid, full_lec.get("order") or lec_meta.get("order") or 999, lectures_meta or [], tag=tag)
-    pdf_context = extract_attached_pdfs_text(full_lec, drive_api_key, tag=tag)
-    has_pdf = bool(pdf_context.strip())
+    # 1. ATOMIC SERVER-SIDE IN-PROGRESS & ALREADY-DONE LOCK (Zero duplicate generation!)
+    got_lock, lock_reason, lock_info = acquire_lecture_notes_lock(lid, title, force_rewrite=allow_overwrite, tag=tag)
+    if not got_lock:
+        if lock_reason == "already_has_notes":
+            log(f"{tag}⏭️ [SKIP] Notes ALREADY exist live on Drive — skipping duplicate generation!")
+        else:
+            holder_id = lock_info.get("holderRunId") or "active run"
+            age_m = lock_info.get("ageMin", 0)
+            log(f"{tag}🔒 [IN-PROGRESS SKIP] Notes are ALREADY being generated by Run #{holder_id} ({age_m}m ago) — skipping repeat!")
+        return "skipped"
 
     raw_tmp = None
     kaggle_asset_id = None
     used_kaggle_pack = False
     try:
+        full_resp = backend_get({"action": "getLectureById", "lectureId": lid})
+        full_lec = full_resp.get("lecture") if full_resp.get("ok") else lec_meta
+        if not allow_overwrite and len(str(full_lec.get("notesHtml") or "").strip()) > 200:
+            log(f"{tag}⏭️ [SKIP] Full lecture already contains saved notes ({len(str(full_lec.get('notesHtml') or ''))} chars) — skipping!")
+            return "skipped"
+
+        yt_id = extract_youtube_id(full_lec.get("youtubeId") or full_lec.get("videoUrl") or "")
+        drive_id = extract_drive_id(full_lec.get("videoUrl") or "")
+
+        topic_ledger = build_topic_memory_ledger(folder_id, lid, full_lec.get("order") or lec_meta.get("order") or 999, lectures_meta or [], tag=tag)
+        pdf_context = extract_attached_pdfs_text(full_lec, drive_api_key, tag=tag)
+        has_pdf = bool(pdf_context.strip())
         # ==================== v21.6 SMART SPLIT: CHECK FOR PRE-EXTRACTED KAGGLE DUAL-T4 GPU PACK FIRST! ====================
         kpack, kaggle_asset_id = load_kaggle_smart_split_pack(lid, settings or {}, tag=tag)
         have_local_video = False
@@ -3205,6 +3282,7 @@ def process_single_lecture(lec_meta, api_keys, drive_api_key, key_idx, lang_inst
                     start_key_idx=(key_idx * 3 + wi), prefer_pro=False, tag=f"{tag}[W{wi+1}] "
                 )
                 log(f"{tag}Window {wi+1}/{total_wins} done in {time.time()-t_w:.1f}s ({len(out_h)} chars · {used_mdl})")
+                heartbeat_lecture_notes_lock(lid, f"window_{wi+1}_of_{total_wins}")
                 return wi, strip_hw_wrapper(out_h)
 
             win_workers = min(total_wins, SEG_CONCURRENCY, max(1, len(api_keys)))
@@ -3396,6 +3474,7 @@ def process_single_lecture(lec_meta, api_keys, drive_api_key, key_idx, lang_inst
         log(f"{tag}SAVED LIVE in {time.time() - t_start:.1f}s total! ({len(final_html)} chars)")
         return True
     finally:
+        release_lecture_notes_lock(lid)
         if raw_tmp and os.path.exists(raw_tmp):
             try:
                 os.remove(raw_tmp)
@@ -3454,7 +3533,10 @@ def run_lecture_batch_parallel(lectures, api_keys, drive_api_key, lang_inst, fol
         if len(wave) == 1 or workers <= 1:
             for offset, lec in enumerate(wave):
                 try:
-                    if _run_staggered(lec, w_idx + offset, 1, 0):
+                    _r_val = _run_staggered(lec, w_idx + offset, 1, 0)
+                    if _r_val == "skipped":
+                        pass
+                    elif _r_val:
                         done_lecs.append(lec)
                     else:
                         failed_lecs.append(lec)
@@ -3470,7 +3552,10 @@ def run_lecture_batch_parallel(lectures, api_keys, drive_api_key, lang_inst, fol
                 for fut in as_completed(future_map):
                     lec = future_map[fut]
                     try:
-                        if fut.result():
+                        _f_val = fut.result()
+                        if _f_val == "skipped":
+                            pass
+                        elif _f_val:
                             done_lecs.append(lec)
                         else:
                             failed_lecs.append(lec)
@@ -3487,7 +3572,16 @@ def run_lecture_batch_parallel(lectures, api_keys, drive_api_key, lang_inst, fol
                 remaining_lecs.extend(retry_list[r_idx:])
                 break
             try:
-                if _run_staggered(lec, r_idx + 2, 1, 0):
+                # Re-check live server state before retrying — skip if already saved or locked by another run!
+                chk_l = backend_get({"action": "getLectureById", "lectureId": lec.get("id")})
+                if chk_l.get("ok") and len(str((chk_l.get("lecture") or {}).get("notesHtml") or "").strip()) > 200 and TASK_MODE != "rewrite_all" and not FORCE_REWRITE:
+                    log(f"[AUTO-RETRY] ⏭️ [{lec.get('title')}] already saved on Drive — skipping retry!")
+                    done_lecs.append(lec)
+                    continue
+                _ar_val = _run_staggered(lec, r_idx + 2, 1, 0)
+                if _ar_val == "skipped":
+                    pass
+                elif _ar_val:
                     done_lecs.append(lec)
                 else:
                     failed_lecs.append(lec)
@@ -3855,12 +3949,33 @@ def main():
         compile_topic_folder(resolved_fid, folders, lectures_meta, api_keys, drive_api_key, lang_inst, build_pocket_sheet=True)
         done_cnt = 1
     else:
+        active_locks = state.get("activeNotesLocks") or {}
+        def _is_locked_by_other(lec_obj):
+            lk = active_locks.get(str(lec_obj.get("id") or ""))
+            return bool(lk and str(lk.get("runId") or "") != CURRENT_RUN_ID)
+
         if TASK_MODE == "lectures" and TARGET_IDS:
-            targets = [l for l in lectures_meta if l.get("id") in TARGET_IDS]
+            raw_t = [l for l in lectures_meta if l.get("id") in TARGET_IDS]
+            targets = []
+            for l in raw_t:
+                if not FORCE_REWRITE and l.get("hasNotes"):
+                    log(f"⏭️ [DUPLICATE GUARD] Skipping '{l.get('title')}' — notes already exist! (Set force_rewrite=true to regenerate.)")
+                    continue
+                if _is_locked_by_other(l):
+                    log(f"🔒 [IN-PROGRESS GUARD] Skipping '{l.get('title')}' — already generating in another active run!")
+                    continue
+                targets.append(l)
         elif TASK_MODE == "rewrite_all":
-            targets = [l for l in lectures_meta if not is_master_lecture(l) and (l.get("hasVideo") or l.get("videoUrl") or l.get("youtubeId"))]
+            targets = [l for l in lectures_meta if not is_master_lecture(l) and (l.get("hasVideo") or l.get("videoUrl") or l.get("youtubeId")) and not _is_locked_by_other(l)]
         else:
-            targets = [l for l in lectures_meta if not is_master_lecture(l) and (l.get("hasVideo") or l.get("videoUrl") or l.get("youtubeId")) and not l.get("hasNotes")]
+            targets = []
+            for l in lectures_meta:
+                if is_master_lecture(l) or not (l.get("hasVideo") or l.get("videoUrl") or l.get("youtubeId")) or l.get("hasNotes"):
+                    continue
+                if _is_locked_by_other(l):
+                    log(f"🔒 [IN-PROGRESS GUARD] Skipping '{l.get('title')}' — already generating in another active run!")
+                    continue
+                targets.append(l)
         targets.sort(key=lambda x: (detect_category(x), int(x.get("order") or 9999)))
         if targets and CHAIN_DEPTH == 0:
             ensure_kaggle_first_with_fallback(targets, settings, tag="[KAGGLE-FIRST] ")

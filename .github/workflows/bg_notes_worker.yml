@@ -39,6 +39,10 @@ on:
         description: 'Blend extra topper knowledge (true/false)'
         required: false
         default: 'true'
+      force_rewrite:
+        description: 'Force overwrite existing notes? (false = skip already-generated)'
+        required: false
+        default: 'false'
       seg_mins:
         description: 'Window size in minutes (default 20)'
         required: false
@@ -127,6 +131,7 @@ jobs:
           AUTO_SYNC_DEFAULT: ${{ github.event.inputs.auto_sync || 'false' }}
           NOTES_LANG: ${{ github.event.inputs.notes_lang }}
           ADD_EXTRA: ${{ github.event.inputs.add_extra }}
+          FORCE_REWRITE: ${{ github.event.inputs.force_rewrite || 'false' }}
           SEG_MINS: ${{ github.event.inputs.seg_mins }}
           SYNC_FOLDERS: ${{ github.event.inputs.sync_folders }}
           CHAIN_DEPTH: ${{ github.event.inputs.chain_depth }}
